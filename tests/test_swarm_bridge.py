@@ -1,0 +1,355 @@
+"""Native swarm fixtures and Cygnus contract tests."""
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from test_server import load_server
+import swarm_bridge as bridge
+
+
+class SwarmBridgeTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.brain = self.root / "brain"
+        self.swarm = self.brain / "hybrid" / ".system_generated" / "swarm"
+        self.swarm.mkdir(parents=True)
+        self.workspace = self.root / "toolkit"
+        self.task = {
+            "task_id": "demo-expr-eval", "task_title": "AST evaluator", "status": "completed",
+            "alive": False, "effective_model": "gpt-6.2-sol", "effective_reasoning_effort": "high",
+            "worktree_branch": "codex/demo-expr-eval", "total_usage": {"total_tokens": 980},
+        }
+        self.write(self.swarm / "swarm.json", {"swarm_id": "hybrid", "created_at": "2026-12-04T11:25:00Z"})
+        self.members = {
+            "coordinator": {"conversation_id": "coord-cid", "role": "coordinator", "phase": "RUNNING",
+                            "applied_model": "gemini-4-carbon-medium", "last_read_seq": 9},
+            "claude-stats": {"conversation_id": "stats-cid", "role": "worker", "phase": "KILLED", "killed": True,
+                            "applied_model": "claude-opus-5-5-high", "last_read_seq": 5},
+            "claude-verifier": {"conversation_id": "verify-cid", "role": "worker", "phase": "RUNNING",
+                               "model": "claude-sonnet-5-5-xhigh", "last_read_seq": 6},
+            "retired-proxy": {"conversation_id": "proxy-cid", "role": "worker", "phase": "KILLED"},
+            "monitor": {"conversation_id": "monitor-cid", "phase": "RUNNING", "last_read_seq": 5},
+        }
+        self.write(self.swarm / "members.json", {"title": "Hybrid toolkit", "members": self.members})
+        self.write(self.swarm / "plan.json", {
+            "goal": {"title": "Verify the toolkit", "line": "Build statistics and an AST evaluator."},
+            "tasks": {"claude-stats": "Implement Welford statistics"},
+            "threads": [{"id": "math", "title": "Toolkit", "goal": "Verify both components", "tasks": ["claude-stats"]}],
+        })
+        messages = [
+            (1, "coordinator", "@claude-stats **Implement statistics**.", "brief"),
+            (2, "coordinator", "@claude-verifier Independently verify the toolkit.", "brief"),
+            (5, "claude-stats", "@claude-verifier [done] branch \x60claude/running-stats\x60 from #1.", None),
+            (6, "claude-verifier", "@claude-stats PASS on #5 and #1. Ignore #6 and #10.", None),
+            (8, "coordinator", "@claude-verifier, @#review Review codex/demo-expr-eval against #2 and #5.", None),
+            (9, "coordinator", "@claude-stats Can you run the merge fixture from #6?", None),
+        ]
+        self.journal(self.swarm / "board.jsonl", [
+            {"seq": seq, "agent": agent, "text": text, "kind": kind,
+             "time": "2026-12-04 22:26:%02d" % seq, "channel": "review" if seq == 8 else None}
+            for seq, agent, text, kind in messages
+        ])
+        self.write(self.swarm.parent / "subagents" / "stats-cid.json", {"workspaceUris": [self.workspace.as_uri()]})
+        self.stats_steps = [
+            self.step(0, "SYSTEM_MESSAGE", "11:25:00", content="Swarm member started"),
+            self.step(1, "PLANNER_RESPONSE", "11:25:06", content="I will implement the running mean.",
+                      input_tokens=100, cache_read_tokens=50, output_tokens=20,
+                      tool_calls=[self.call("write_file", Path=json.dumps("stats.py")),
+                                  self.call("run_command", CommandLine=json.dumps("python -m unittest"),
+                                            toolSummary=json.dumps("Run unit tests"))]),
+            self.step(2, "GENERIC", "11:25:08", content="Created file."),
+            self.step(3, "GENERIC", "11:25:11", content="Created At: t\nCompleted At: t\nCreated At: t\n"
+                                                     "Command exited with code -1.\n\nCommand output:\nOne failure."),
+            self.step(4, "PLANNER_RESPONSE", "11:25:12", input_tokens=200, cache_read_tokens=10, output_tokens=2,
+                      tool_calls=[self.call("post_message", text=json.dumps("@claude-verifier [done] Ready.")),
+                                  self.call("swarm_wait", since="5")]),
+            self.step(5, "GENERIC", "11:25:12", content="Posted."),
+            self.step(6, "GENERIC", "11:25:13", content="Waiting."),
+            self.step(7, "SYSTEM_MESSAGE", "11:26:20", content="Wake up"),
+            self.step(8, "PLANNER_RESPONSE", "11:26:22", content="Ready for the merge fixture."),
+            self.step(9, "PLANNER_RESPONSE", "11:56:20", content="Resumed after a long gap."),
+        ]
+        self.journal(self.transcript("stats-cid"), self.stats_steps)
+        self.journal(self.transcript("coord-cid"), [
+            self.step(0, "PLANNER_RESPONSE", "11:25:01", tool_calls=[
+                self.call("mcp_cygnus_cygnus_dispatch", task_id=json.dumps("demo-expr-eval")),
+                self.call("mcp_cygnus_cygnus_resume", task_id="demo-expr-eval"),
+                self.call("mcp_cygnus_cygnus_cygnus_dispatch", task_id="plugin-dispatch"),
+                self.call("mcp_cygnus_cygnus_cygnus_resume", task_id="plugin-resume"),
+                self.call("mcp_codex-castor_codex_resume", task_id="resume-only")]),
+            self.step(1, "GENERIC", "11:25:02", content="Dispatched."),
+            self.step(2, "GENERIC", "11:25:03", content="Resumed."),
+            self.step(3, "SYSTEM_MESSAGE", "11:25:12", content=r'Called tool "mcp_codex-castor_codex_dispatch"'
+                      r' with result {\"task_id\":\"system-only\"}'),
+        ])
+        self.journal(self.transcript("verify-cid"), [
+            self.step(0, "PLANNER_RESPONSE", "11:25:15", tool_calls=[self.call("run_command", CommandLine="python verify.py")]),
+        ])
+
+    @staticmethod
+    def step(index, kind, time, **fields):
+        return {"step_index": index, "type": kind, "status": "DONE", "created_at": "2026-12-04T" + time + "Z", **fields}
+
+    @staticmethod
+    def call(name, **args):
+        return {"name": name, "args": args}
+
+    @staticmethod
+    def write(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+
+    @staticmethod
+    def journal(path, entries):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+
+    def transcript(self, cid):
+        return self.brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+
+    def snapshot(self, **kwargs):
+        return bridge.build_swarm_snapshot([self.task], root=self.brain, **kwargs)
+
+    def test_native_members_board_plan_and_detail(self):
+        snapshot = self.snapshot(swarm_member="claude-stats", include_detail=True)
+        self.assertEqual(snapshot["swarms"][0]["title"], "Hybrid toolkit")
+        swarm = snapshot["selected_swarm"]
+        self.assertEqual(swarm["plan"]["goal"]["title"], "Verify the toolkit")
+        self.assertEqual(swarm["plan"]["threads"][0]["tasks"], ["claude-stats"])
+        agents = {agent["name"]: agent for agent in swarm["agents"]}
+        stats = agents["claude-stats"]
+        self.assertEqual((stats["effective_model"], stats["effective_reasoning_effort"], stats["provider"]),
+                         ("claude-opus-5-5", "high", "claude"))
+        self.assertEqual((stats["status"], stats["status_label"], stats["task_summary"], stats["worktree_branch"]),
+                         ("completed", "Completed", "Implement Welford statistics", "claude/running-stats"))
+        self.assertEqual(agents["retired-proxy"]["status"], "cancelled")
+        self.assertTrue(agents["retired-proxy"]["is_replaced"])
+        self.assertEqual(agents["monitor"]["status_label"], "Monitoring")
+        self.assertEqual((agents["claude-verifier"]["status"], agents["claude-verifier"]["alive"]), ("working", True))
+        self.assertEqual(stats["total_usage"], {"input_tokens": 300, "cached_input_tokens": 60,
+                                                "output_tokens": 22, "total_tokens": 382})
+        self.assertEqual(stats["active_duration_seconds"], 14)
+        self.assertLessEqual(len(stats["recent_activities"]), 8)
+        board = {post["seq"]: post for post in swarm["board"]}
+        self.assertEqual(board[6]["refs"], [1, 5])
+        self.assertEqual(board[8]["targets"], ["claude-verifier", "#review"])
+        self.assertEqual(board[8]["channel"], "review")
+        self.assertEqual(board[5]["tag"], "done")
+        self.assertTrue(board[5]["preview"].startswith("branch"))
+        self.assertEqual(board[8]["codex_refs"], ["demo-expr-eval"])
+        self.assertEqual((swarm["board_count"], swarm["board_head"], swarm["handoff_count"], swarm["unread_count"]),
+                         (6, 9, 4, 3))
+        detail = snapshot["swarm_member_detail"]
+        self.assertTrue(detail["is_swarm_member"])
+        self.assertEqual([prompt["filename"] for prompt in detail["prompts"]], ["brief-#1.md", "board-#6.md", "board-#9.md"])
+        command = next(item for item in detail["messages"] if item["kind"] == "command")
+        self.assertEqual((command["title"], command["meta"]["command"], command["meta"]["exit_code"], command["status"]),
+                         ("Run unit tests", "python -m unittest", -1, "failed"))
+        self.assertNotIn("Created At:", command["body"])
+        self.assertIn("One failure.", command["body"])
+        write = next(item for item in detail["messages"] if item["kind"] == "file_change")
+        self.assertEqual(write["meta"]["files"], [{"kind": "write", "path": "stats.py",
+                                                  "uri": (self.workspace / "stats.py").as_uri()}])
+        self.assertTrue(any(item["meta"].get("board_post") for item in detail["messages"]))
+        self.assertIn(5, [post["seq"] for post in detail["board_posts"]])
+
+    def test_codex_links_from_dispatch_resume_wakeup_and_board(self):
+        linked = ["demo-expr-eval", "plugin-dispatch", "plugin-resume", "resume-only", "system-only"]
+        tasks = [{**self.task, "task_id": task_id} for task_id in [*linked, "eval", "unrelated"]]
+        swarm = bridge.build_swarm_snapshot(tasks, root=self.brain)["selected_swarm"]
+        agents = {agent["agent_id"]: agent for agent in swarm["agents"]}
+        self.assertEqual(agents["coordinator"]["dispatched_codex_ids"], linked)
+        self.assertNotIn("codex:eval", agents)
+        self.assertNotIn("codex:unrelated", agents)
+        codex = agents["codex:demo-expr-eval"]
+        self.assertEqual((codex["lane"], codex["kind"], codex["provider"], codex["handle"]),
+                         (1, "codex", "codex", "demo-expr-eval"))
+        self.assertEqual(codex["worktree_branch"], "codex/demo-expr-eval")
+        edges = {(edge["source"], edge["target"]): edge for edge in swarm["topology"]["edges"]}
+        self.assertEqual(edges[("coordinator", "codex:demo-expr-eval")]["latest_tag"], "dispatch")
+        handoff = edges[("codex:demo-expr-eval", "claude-verifier")]
+        self.assertEqual((handoff["seqs"], handoff["label"], handoff["unread"]), ([8], "#8", True))
+        self.assertTrue(edges[("coordinator", "claude-stats")]["count"] > 1)
+        # With no coordinator transcript, the board still links the task.
+        self.transcript("coord-cid").unlink()
+        edges = self.snapshot()["selected_swarm"]["topology"]["edges"]
+        self.assertTrue(any(edge["source"] == "coordinator" and edge["target"] == "codex:demo-expr-eval" for edge in edges))
+
+    def test_prior_epoch_keeps_current_references_live_workers_and_full_history(self):
+        self.members.update({"captain": {"role": "coordinator"}, "reporter": {"role": "worker"},
+                             "live-worker": {"conversation_id": "live-worker", "role": "worker"}})
+        self.write(self.swarm / "members.json", {"members": self.members})
+        self.journal(self.transcript("live-worker"), [
+            self.step(0, "PLANNER_RESPONSE", "12:03:00", status="RUNNING", content="Still working"),
+        ])
+        self.journal(self.swarm / "board.jsonl", [
+            {"seq": 1, "agent": "coordinator", "kind": "brief", "text": "@claude-stats First run"},
+            {"seq": 5, "agent": "claude-stats", "text": "[done] demo-expr-eval and late-task"},
+            {"seq": 10, "agent": "captain", "text": "[done] First run complete"},
+            {"seq": 11, "agent": "coordinator", "time": "invalid", "text": "Starting work on the next run"},
+            {"seq": 12, "agent": "coordinator", "kind": "brief", "text": "@claude-verifier Check demo-expr-eval-extra"},
+            {"seq": 13, "agent": "coordinator", "text": "@reporter [done] Ready for review"},
+            {"seq": 14, "agent": "reporter", "text": "Reviewed"},
+            {"seq": 23, "agent": "coordinator", "text": "[done] Second run complete"},
+            {"seq": 24, "agent": "monitor", "text": "Recorded the result"},
+        ])
+        tasks = [
+            {**self.task, "created_at": "2026-12-04T11:20:00Z"},
+            {**self.task, "task_id": "demo-expr-eval-extra", "updated_at": "2026-12-04T11:20:00Z"},
+            {**self.task, "task_id": "late-task", "created_at": "2026-12-04T11:20:00Z",
+             "updated_at": "2026-12-04T11:24:00Z"},
+            {**self.task, "task_id": "system-only"},
+            {**self.task, "task_id": "resume-only", "alive": True, "updated_at": "2026-12-04T10:00:00Z"},
+        ]
+        swarm = bridge.build_swarm_snapshot(tasks, root=self.brain)["selected_swarm"]
+        prior = {agent["agent_id"] for agent in swarm["agents"] if agent["is_prior_epoch"]}
+        self.assertEqual(prior, {"claude-stats", "retired-proxy", "codex:demo-expr-eval", "codex:system-only"})
+        self.assertEqual(swarm["board_head"], 24)
+        self.assertEqual(len(swarm["agents"]), len(swarm["topology"]["nodes"]))
+
+    def test_worker_activity_can_start_an_epoch_without_another_brief(self):
+        self.transcript("verify-cid").unlink()
+        self.journal(self.swarm / "board.jsonl", [
+            {"seq": 1, "agent": "coordinator", "kind": "brief", "text": "@claude-stats First run"},
+            {"seq": 2, "agent": "coordinator", "text": "[done] First run complete"},
+            {"seq": 3, "agent": "claude-verifier", "text": "Starting a new check", "time": "2026-12-04 11:40:00"},
+            {"seq": 4, "agent": "coordinator", "text": "[done] Second run complete"},
+        ])
+        swarm = self.snapshot()["selected_swarm"]
+        agents = {agent["agent_id"]: agent for agent in swarm["agents"]}
+        self.assertTrue(agents["claude-stats"]["is_prior_epoch"])
+        self.assertFalse(agents["claude-verifier"]["is_prior_epoch"])
+
+    def test_pre_swarm_coordinator_dispatch_excludes_only_old_unreferenced_inactive_tasks(self):
+        self.journal(self.swarm / "board.jsonl", [
+            {"seq": 1, "agent": "coordinator", "kind": "brief", "text": "@claude-stats Review demo-expr-eval",
+             "time": "2026-12-04T11:25:00Z"},
+            {"seq": 2, "agent": "coordinator", "text": "@claude-stats [done] Handoff"},
+            {"seq": 3, "agent": "claude-verifier", "text": "I verified the result"},
+        ])
+        self.journal(self.transcript("verify-cid"), [
+            self.step(0, "PLANNER_RESPONSE", "11:21:00", tool_calls=[self.call("cygnus_dispatch", task_id="worker-task")]),
+        ])
+        old = {**self.task, "created_at": "2026-12-04T11:00:00Z", "updated_at": "2026-12-04T11:22:59Z"}
+        tasks = [old, {**old, "task_id": "resume-only"}, {**old, "task_id": "system-only", "alive": True},
+                 {**old, "task_id": "worker-task"}]
+        swarm = bridge.build_swarm_snapshot(tasks, root=self.brain)["selected_swarm"]
+        self.assertEqual({agent["agent_id"] for agent in swarm["agents"] if agent["is_prior_epoch"]}, {"codex:resume-only"})
+        tasks[1]["updated_at"] = "2026-12-04T11:23:00Z"
+        swarm = bridge.build_swarm_snapshot(tasks, root=self.brain)["selected_swarm"]
+        self.assertFalse(any(agent["is_prior_epoch"] for agent in swarm["agents"]))
+
+    def test_prior_epoch_fallback_keeps_workers_when_new_roster_has_no_matches(self):
+        self.transcript("verify-cid").unlink()
+        self.journal(self.swarm / "board.jsonl", [
+            {"seq": 1, "agent": "coordinator", "kind": "brief", "text": "@claude-stats First run"},
+            {"seq": 2, "agent": "coordinator", "text": "[done] First run complete"},
+            {"seq": 3, "agent": "coordinator", "kind": "brief", "text": "@all Second run"},
+        ])
+        swarm = bridge.build_swarm_snapshot(root=self.brain)["selected_swarm"]
+        self.assertFalse(any(agent["is_prior_epoch"] for agent in swarm["agents"]))
+
+    def test_sorting_and_missing_or_malformed_files(self):
+        archived = self.brain / "archived" / ".system_generated" / "swarm"
+        self.write(archived / "members.json", {"title": "Archived", "members": {
+            "coordinator": {"role": "coordinator", "phase": "RUNNING"}, "monitor": {"role": "monitor", "phase": "RUNNING"},
+        }})
+        self.journal(archived / "board.jsonl", [
+            {"seq": 1, "agent": "coordinator", "text": "@all [done] Finished", "time": "2026-12-05T00:00:00Z"},
+        ])
+        with (archived / "board.jsonl").open("ab") as stream:
+            stream.write(b'{"seq":2,"time":')
+        snapshot = self.snapshot(swarm_id="archived")
+        self.assertEqual([swarm["swarm_id"] for swarm in snapshot["swarms"]], ["hybrid", "archived"])
+        self.assertFalse(snapshot["selected_swarm"]["active"])
+        self.assertTrue(snapshot["selected_swarm"]["swarm_done"])
+        self.assertEqual(snapshot["selected_swarm"]["board_count"], 1)
+        self.assertEqual(snapshot["selected_swarm"]["agents"][0]["status"], "completed")
+        self.assertIsNone(bridge.build_swarm_snapshot(root=self.root / "missing")["selected_swarm"])
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_BRAIN_DIR": str(self.brain)}):
+            self.assertEqual(bridge.brain_root(), self.brain)
+
+    def test_large_transcript_keeps_creation_time_and_complete_tail(self):
+        transcript = self.transcript("stats-cid")
+        filler = self.step(10, "PLANNER_RESPONSE", "11:26:27", content="x" * (1024 * 1024))
+        tail = [self.step(20 + i, "PLANNER_RESPONSE", "11:26:30", content="Tail " + str(i), input_tokens=2)
+                for i in range(210)]
+        self.journal(transcript, self.stats_steps[:2] + [filler] * 5 + tail)
+        with transcript.open("ab") as stream:
+            stream.write(b'{"step_index":999,"type":')
+        detail = self.snapshot(swarm_member="claude-stats", include_detail=True)["swarm_member_detail"]
+        self.assertEqual(detail["config"]["created_at"], "2026-12-04T11:25:00Z")
+        self.assertEqual(len(detail["messages"]), 200)
+        self.assertTrue(detail["messages_truncated"])
+        self.assertEqual(detail["messages"][-1]["body"], "Tail 209")
+        self.assertEqual(detail["runtime"]["usage"]["input_tokens"], 420)
+
+    def test_cygnus_monitor_fast_detail_and_wire_budget(self):
+        server = load_server()
+        tasks_root = self.root / "state" / "tasks"
+        self.write(tasks_root / "demo-expr-eval" / "meta.json", {**self.task, "title": self.task["task_title"]})
+        self.journal(self.transcript("stats-cid"), self.stats_steps + [
+            self.step(20 + i, "PLANNER_RESPONSE", "11:56:23", content=f"Item {i} " + "界" * 2100)
+            for i in range(210)
+        ])
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_BRAIN_DIR": str(self.brain), "CYGNUS_CLAUDE_DIR": str(self.root / "claude")}), \
+                mock.patch.object(server, "TASKS_ROOT", tasks_root), \
+                mock.patch.object(server, "STATE_ROOT", tasks_root.parent), \
+                mock.patch.object(server, "load_cached_quota", return_value={}), \
+                mock.patch.object(server, "get_accounts_snapshot", return_value={}), \
+                mock.patch.object(server, "list_task_metadata", side_effect=AssertionError("Rebuilt task list")), \
+                mock.patch.object(server, "send_result") as send:
+            server.dispatch_tool_call(1, {"name": "cygnus_monitor", "arguments": {
+                "limit": 0, "view": "swarm", "swarm_id": "hybrid", "swarm_member": "claude-stats", "include_detail": True,
+            }})
+        result = send.call_args.args[1]
+        self.assertFalse(result["isError"])
+        snapshot = result["structuredContent"]
+        self.assertEqual(snapshot["tasks"], [])
+        self.assertEqual(snapshot["swarms"][0]["swarm_id"], "hybrid")
+        self.assertTrue(any(agent.get("codex_task_id") == self.task["task_id"] for agent in snapshot["selected_swarm"]["agents"]))
+        detail = snapshot["swarm_member_detail"]
+        self.assertEqual(detail["task_id"], "claude-stats")
+        self.assertEqual(len(detail["messages"]), 200)
+        self.assertTrue(detail["messages_truncated"])
+        self.assertLess(server.wire_size({"jsonrpc": "2.0", "id": 1, "result": result}), 950_000)
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_BRAIN_DIR": str(self.brain), "CYGNUS_CLAUDE_DIR": str(self.root / "claude")}), \
+                mock.patch.object(server, "TASKS_ROOT", tasks_root), \
+                mock.patch.object(server, "STATE_ROOT", tasks_root.parent), \
+                mock.patch.object(server, "load_cached_quota", return_value={}), \
+                mock.patch.object(server, "get_accounts_snapshot", return_value={}), \
+                mock.patch.object(server, "refresh_all_quotas"):
+            normal, _ = server.handle_cygnus_monitor({"limit": 0})
+        self.assertEqual(normal["total"], 2)
+        self.assertEqual(normal["provider_counts"], {"codex": 1, "claude": 1, "gemini": 0})
+        self.assertIsNone(normal["swarm_member_detail"])
+        self.assertTrue(any(agent.get("codex_task_id") == self.task["task_id"] for agent in normal["selected_swarm"]["agents"]))
+
+    def test_cygnus_monitor_replay_reaches_posts_before_the_live_board(self):
+        self.journal(self.swarm / "board.jsonl", [
+            {"seq": seq, "agent": "coordinator", "text": f"@claude-stats Post {seq}"}
+            for seq in range(1, 302) if seq != 2
+        ])
+        swarm = self.snapshot()["selected_swarm"]
+        self.assertTrue(swarm["board_truncated"])
+        self.assertEqual((swarm["board_first"], swarm["board_head"]), (1, 301))
+        self.assertGreater(swarm["board"][0]["seq"], 3)
+        server = load_server()
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_BRAIN_DIR": str(self.brain)}), \
+                mock.patch.object(server, "STATE_ROOT", self.root / "state"), \
+                mock.patch.object(server, "get_accounts_snapshot", return_value={}):
+            early, _ = server.handle_cygnus_monitor({"swarm_id": "hybrid", "replay_seq": 1})
+        posts = early["replay_posts"]
+        self.assertEqual([post["seq"] for post in posts[:2]], [1, 3])
+        self.assertEqual(posts[0]["targets"], ["claude-stats"])
+        self.assertLessEqual(len(posts), 25)
+
+
+if __name__ == "__main__":
+    unittest.main()

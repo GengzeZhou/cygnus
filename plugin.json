@@ -1,0 +1,21 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "cygnus",
+  "displayName": "Cygnus",
+  "version": "1.1.0",
+  "author": {
+    "name": "Gengze Zhou",
+    "url": "https://github.com/GengzeZhou"
+  },
+  "homepage": "https://github.com/GengzeZhou/cygnus",
+  "repository": "https://github.com/GengzeZhou/cygnus",
+  "description": "Route tasks to local Claude Code and Codex CLI by available quota. Follow worktrees, Antigravity swarms, and plan usage in Cygnus Studio.",
+  "logo": "assets/logo.svg",
+  "license": "MIT",
+  "keywords": ["codex", "claude", "gemini", "swarm", "multi-agent", "monitor"],
+  "suggestedPrompts": [
+    "Open Cygnus Studio to inspect swarm agents, tasks, and plan usage",
+    "Split this feature across local Claude Code and Codex worktrees and cross-check their changes",
+    "Dispatch this implementation asynchronously via Cygnus"
+  ]
+}

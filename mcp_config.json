@@ -1,0 +1,48 @@
+{
+  "mcpServers": {
+    "cygnus": {
+      "command": "python3",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.py"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      },
+      "timeoutSeconds": -1,
+      "tools": {
+        "cygnus_dispatch": {
+          "eager": true,
+          "background": "always"
+        },
+        "cygnus_resume": {
+          "eager": true,
+          "background": "always"
+        },
+        "cygnus_feedback": {
+          "eager": true,
+          "background": "off"
+        },
+        "cygnus_status": {
+          "eager": true,
+          "background": "off"
+        },
+        "cygnus_cancel": {
+          "eager": true,
+          "background": "off"
+        },
+        "cygnus_cleanup_worktree": {
+          "eager": true,
+          "background": "off"
+        },
+        "cygnus_accounts": {
+          "eager": true,
+          "background": "off"
+        },
+        "cygnus_monitor": {
+          "eager": true,
+          "background": "off"
+        }
+      }
+    }
+  }
+}

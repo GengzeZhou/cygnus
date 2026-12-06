@@ -1,0 +1,11 @@
+{
+  "cygnus": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}
