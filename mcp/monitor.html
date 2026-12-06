@@ -745,6 +745,12 @@ let boardAgent = "";
 let highlightedSeq = null;
 let highlightTimer;
 let hostCanMessage = false;
+// A conversation pane shows only its own session's swarm unless one is pinned by request.
+const surface = () => hostCanMessage ? "conversation" : "global";
+let activeConversationId = null;
+let hostConversationId = "";
+let swarmPinned = false;
+let archivedSwarms = [];
 let memberClockAt = 0;
 
 const CONFIRM_TIMEOUT_MS = 4000;
@@ -779,7 +785,14 @@ function call(name, args) {
   return request("tools/call", {name, arguments: args});
 }
 
+function hostConversation(source) {
+  const id = source?.conversationId ?? source?.["com.google.antigravity/conversationId"] ??
+    source?.["com.google.antigravity/context"]?.conversationId;
+  if (typeof id === "string") hostConversationId = id;
+}
+
 function hostContext(context) {
+  hostConversation(context);
   const root = document.documentElement;
   if (context?.theme === "dark" || context?.theme === "light") {
     root.dataset.theme = context.theme;
@@ -855,14 +868,31 @@ function setSnapshot(data, {detailOnly = false} = {}) {
     return {...task, receivedAt: now, elapsed: Math.max(0, task.elapsed_seconds ?? fallback)};
   }
   if (!detailOnly) tasks = data.tasks.map(withClock);
+  if (Array.isArray(data.archived_swarms)) archivedSwarms = data.archived_swarms;
+  if ("active_conversation_id" in data && data.active_conversation_id !== activeConversationId) {
+    const switched = activeConversationId !== null;
+    activeConversationId = data.active_conversation_id;
+    if (switched) {
+      const stale = swarmPinned || memberSelection;
+      swarmPinned = false;
+      swarmId = "";
+      resetReplay();
+      if (stale) {
+        // This reply still describes the swarm requested for the previous conversation.
+        data = {...data, swarms: [], selected_swarm: null};
+        if (memberSelection) switchView(homeView);
+        else refresh();
+      }
+    }
+  }
   if (Array.isArray(data.swarms) && (!detailOnly || !memberSelection || !selectedSwarm)) {
     swarms = data.swarms;
     if (selectedSwarm?.swarm_id !== data.selected_swarm?.swarm_id) resetReplay();
     selectedSwarm = data.selected_swarm || null;
-    swarmId = selectedSwarm?.swarm_id || swarmId;
+    if (!swarmPinned) swarmId = selectedSwarm?.swarm_id || "";
   }
   if (!receivedResult && !viewChosen) {
-    homeView = swarms.length ? "swarm" : "tasks";
+    homeView = selectedSwarm?.active ? "swarm" : "tasks";
     if (view !== "detail") view = homeView;
   }
   if (data.selected_task) {
@@ -929,7 +959,10 @@ async function refresh() {
     const args = memberSelection ? {limit: 0, swarm_member: memberSelection.name, include_detail: true} :
       selected ? {limit: 0, task_id: selected, include_detail: true} : {limit: 200};
     args.view = homeView === "accounts" ? "tasks" : homeView;
-    if (swarmId) args.swarm_id = swarmId;
+    args.surface = surface();
+    if (hostConversationId) args.conversation_id = hostConversationId;
+    const id = memberSelection ? memberSelection.swarmId || swarmId : (swarmPinned || !hostCanMessage) && swarmId;
+    if (id) args.swarm_id = id;
     const result = await call("cygnus_monitor", args);
     if (disposed || requestGeneration !== generation) return;
     const data = toolPayload(result);
@@ -1261,7 +1294,7 @@ function switchView(next, id = "", member = null) {
 }
 function switchSwarmMemberDetail(id, name) {
   swarmId = id;
-  switchView("detail", "", {name});
+  switchView("detail", "", {name, swarmId: id});
 }
 function cancelButton(task, compact) {
   const b = button("", event => {
@@ -2223,6 +2256,11 @@ function openAgent(agent) {
 function activateSwarm(id) {
   if (id === swarmId) return;
   swarmId = id;
+  swarmPinned = !!id;
+  if (!id) {
+    selectedSwarm = null;
+    renderStudio();
+  }
   boardAgent = "";
   selectedTrack = "";
   trackAgents = [];
@@ -2261,7 +2299,7 @@ function renderStudioBar(swarm, agents) {
   for (const agent of agents) tokens.set(agent.provider, (tokens.get(agent.provider) || 0) + agentTokens(agent));
   const total = [...tokens.values()].reduce((sum, value) => sum + value, 0);
   studioSection("studio-tools", [studioMode, swarm.swarm_id, swarm.active, swarm.swarm_done, swarm.board_count,
-    swarm.board_head, agents.length, [...tokens], swarms.map(item => [item.swarm_id, item.title])], () => {
+    swarm.board_head, agents.length, [...tokens], swarms.map(item => [item.swarm_id, item.title]), swarmPinned], () => {
     const root = document.createDocumentFragment();
     const layout = node("div", "studio-layout");
     layout.append(choiceGroup("Studio layout", [["split", "Overview"], ["wall", "Wall"], ["comms", "Board"]],
@@ -2274,6 +2312,9 @@ function renderStudioBar(swarm, agents) {
       picker.value = swarm.swarm_id;
       picker.addEventListener("change", () => activateSwarm(picker.value));
       layout.append(picker);
+    }
+    if (swarmPinned && hostCanMessage) {
+      layout.append(focusKey(button("← Current session", () => activateSwarm("")), "unpin"));
     }
     const stats = node("div", "studio-stats");
     const status = node("span", "status " + (swarm.active ? "running" : swarm.swarm_done ? "done" : ""),
@@ -3457,7 +3498,27 @@ function renderStudio() {
     byId(id).hidden = !swarm || (id === "pond-panel" && studioMode !== "split") ||
       (studioMode === "wall" && id === "board-panel") || (studioMode === "comms" && id === "wall-panel");
   }
-  if (!swarm) return;
+  if (!swarm) {
+    const past = hostCanMessage ? archivedSwarms : [];
+    studioSection("swarm-empty", [hostCanMessage, past.map(item => [item.swarm_id, item.title])], () => {
+      const root = document.createDocumentFragment();
+      root.append(hostCanMessage ? "No active swarm in this session. " : "No Antigravity swarms found.");
+      if (past.length) {
+        const picker = focusKey(node("select", "swarm-select"), "past-swarms");
+        picker.setAttribute("aria-label", "Inspect past swarm");
+        picker.add(new Option(`Past swarms (${past.length})`, ""));
+        for (const item of past) picker.add(new Option(item.title, item.swarm_id));
+        picker.addEventListener("change", () => {
+          const id = picker.value;
+          picker.value = "";
+          activateSwarm(id);
+        });
+        root.append(picker);
+      }
+      return root;
+    });
+    return;
+  }
   swarmView.className = "studio mode-" + studioMode;
   const hiddenCore = agent => (agent.is_system_helper && !agent.alive) || agent.is_replaced || agent.is_prior_epoch;
   const agentIds = new Map(swarm.agents.map(agent => [agent.agent_id, agent]));
@@ -3757,10 +3818,16 @@ window.addEventListener("message", event => {
     if (msg.id !== undefined) post({id: msg.id, result: {}});
     if (msg.method === "ui/resource-teardown") stop();
   } else if (msg.method === "ui/notifications/host-context-changed") {
+    const previous = hostConversationId;
     hostContext(msg.params);
+    if (hostConversationId !== previous) refresh();
   } else if (msg.method === "ui/notifications/tool-input") {
     const args = msg.params?.arguments || {};
-    if (typeof args.swarm_id === "string") swarmId = args.swarm_id;
+    hostConversation(msg.params?._meta);
+    if (typeof args.swarm_id === "string" && args.swarm_id) {
+      swarmId = args.swarm_id;
+      swarmPinned = true;
+    }
     if (views.includes(args.view)) {
       homeView = args.view;
       viewChosen = true;
@@ -3774,7 +3841,10 @@ window.addEventListener("message", event => {
   } else if (msg.method === "ui/notifications/tool-result") {
     const data = toolPayload(msg.params);
     const detailOnly = (!!data?.selected_task || !!data?.swarm_member_detail) && data.tasks?.length === 0;
-    if (swarmId && data?.selected_swarm && data.selected_swarm.swarm_id !== swarmId) { refresh(); return; }
+    hostConversation(msg.params?._meta);
+    // The host's own call is not scoped to this pane's session, so fetch the scoped view instead.
+    const unscoped = hostCanMessage && !swarmPinned && Array.isArray(data?.tasks) && !("active_conversation_id" in data);
+    if (unscoped || swarmId && data?.selected_swarm && data.selected_swarm.swarm_id !== swarmId) { refresh(); return; }
     if (msg.params?.isError || !setSnapshot(data, {detailOnly})) {
       showNotice(msg.params?.content?.[0]?.text || "Could not load the monitor result.");
     } else {

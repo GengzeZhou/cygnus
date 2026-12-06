@@ -21,6 +21,7 @@ WORLD = "cygnus-composer"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 HUB_PATH = re.compile(r"^/(c/[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}|powertools|customizations|automations)(/|$)")
 HUB_TITLE = re.compile(r"Antigravity|\((?:SSH|WSL):", re.IGNORECASE)
+CONVERSATION_PATH = re.compile(r"^/c/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})(?:/|$)")
 WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_MESSAGE = 16 * 1024 * 1024
 
@@ -285,6 +286,7 @@ class ComposerBridge:
         self._lock = threading.Lock()
         self._clients = {}
         self._contexts = {}
+        self._routes = {}
         self._workers = threading.BoundedSemaphore(16)
         self._started = False
 
@@ -302,6 +304,7 @@ class ComposerBridge:
             clients = list(self._clients.values())
             self._clients.clear()
             self._contexts.clear()
+            self._routes.clear()
         self._state_changed.set()
         for client in clients:
             client.close()
@@ -313,23 +316,26 @@ class ComposerBridge:
                 targets = discover_targets(port) if port else []
             except (OSError, ValueError):
                 targets = []
-            desired = set()
+            desired = {}
             for target in targets:
                 url = urllib.parse.urlsplit(target["url"])
                 origin = f"{url.scheme}://{url.netloc}"
-                desired.add((target["webSocketDebuggerUrl"], origin))
+                desired[target["webSocketDebuggerUrl"], origin] = url.path
             with self._lock:
                 stale = [key for key, client in self._clients.items() if key not in desired or client.closed]
                 for key in stale:
                     client = self._clients.pop(key)
                     self._contexts.pop(client, None)
+                    self._routes.pop(client, None)
                     client.close()
-                missing = desired - self._clients.keys()
+                for key, client in self._clients.items():
+                    self._track_route(client, desired[key])
+                missing = desired.keys() - self._clients.keys()
             for key in missing:
                 if self._stopped.is_set():
                     return
                 try:
-                    self._attach(*key)
+                    self._attach(*key, desired[key])
                 except ConnectionRefusedError:
                     pass
                 except (OSError, ValueError, RuntimeError, KeyError) as exc:
@@ -337,7 +343,35 @@ class ComposerBridge:
                         self.log(f"Could not attach the Cygnus composer: {exc}")
             self._stopped.wait(self.poll_interval)
 
-    def _attach(self, websocket_url, origin):
+    def _track_route(self, client, pathname, visible=None, focused=None):
+        """Record a hub page's route. Call with the lock held."""
+        route = self._routes.get(client)
+        if route is None:
+            # Without a widget report, an attached page is assumed to be on screen.
+            route = self._routes[client] = {"pathname": None, "visible": True, "focused": False}
+        if visible is None:
+            # A target list read just before a navigation must not undo the widget's newer report.
+            if route.get("polled") == pathname:
+                return
+            route["polled"] = pathname
+            visible, focused = route["visible"], route["focused"]
+        if (route["pathname"], route["visible"], route["focused"]) != (pathname, visible, focused):
+            route.update(pathname=pathname, visible=visible, focused=focused, updated_at=time.monotonic())
+
+    def active_session(self) -> dict | None:
+        """The conversation shown by the focused (else visible, else latest) hub page."""
+        with self._lock:
+            routes = [route for client, route in self._routes.items() if not client.closed]
+        if not routes:
+            return None
+        pathname = max(routes, key=lambda route: (route["focused"], route["visible"], route["updated_at"]))["pathname"]
+        if match := CONVERSATION_PATH.match(pathname):
+            return {"mode": "conversation", "conversation_id": match.group(1), "authoritative": True}
+        if pathname in ("", "/"):
+            return {"mode": "new_session", "conversation_id": "", "authoritative": True}
+        return None
+
+    def _attach(self, websocket_url, origin, pathname=""):
         widget = self.widget_path.read_text(encoding="utf-8")
         client = CdpClient(websocket_url, self._on_event)
         key = (websocket_url, origin)
@@ -347,6 +381,7 @@ class ComposerBridge:
                 return
             self._clients[key] = client
             self._contexts[client] = None
+            self._track_route(client, pathname)
         try:
             client.send("Page.enable")
             client.send("Runtime.enable")
@@ -374,6 +409,7 @@ class ComposerBridge:
             with self._lock:
                 self._clients.pop(key, None)
                 self._contexts.pop(client, None)
+                self._routes.pop(client, None)
             client.close()
             raise
 
@@ -426,6 +462,16 @@ class ComposerBridge:
                 method = request.get("method")
                 if method == "state":
                     result = self.get_state()
+                elif method == "active_route":
+                    params = request.get("params")
+                    pathname = params.get("pathname") if isinstance(params, dict) else None
+                    if not isinstance(pathname, str) or len(pathname) > 2048:
+                        raise ValueError("pathname must be a string")
+                    with self._lock:
+                        if client in self._contexts:
+                            self._track_route(client, pathname, params.get("visible") is True,
+                                              params.get("focused") is True)
+                    result = {}
                 elif method == "refresh_quota":
                     result = self.refresh_quota()
                 elif method == "set_fast_mode":

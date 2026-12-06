@@ -181,12 +181,23 @@ def discover_swarms(root=None):
             continue
         swarm_id = directory.parent.parent.name
         coordinators = {name for name, member in members.items() if is_coordinator(name, member)}
-        finished = bool(done_agents(posts) & coordinators)
-        active = any(
-            not killed(member) and name not in HELPERS and string(member.get("role")) not in HELPERS
-            and not (finished and name in coordinators)
-            for name, member in members.items()
-        )
+        workers = {name: member for name, member in members.items() if name not in coordinators
+                   and name not in HELPERS and string(member.get("role")) not in HELPERS}
+        # The coordinator is the user's main conversation and is never killed, so only workers end a swarm.
+        all_workers_killed = bool(workers) and all(killed(member) for member in workers.values())
+        done_seq = max((post["seq"] for post in posts
+                        if post["agent"] in coordinators and is_done_post(post["text"])), default=None)
+        finished = done_seq is not None or all_workers_killed
+        # A brief or worker post after the coordinator's [done] starts another run on the same board.
+        reopened = done_seq is not None and any(
+            post["seq"] > done_seq and (post["kind"] == "brief" or post["agent"] in workers) for post in posts)
+        settled = all_workers_killed or (done_seq is not None and not reopened)
+        if workers:
+            active = not settled and any(not killed(member) for member in workers.values())
+        else:
+            active = not settled and any(
+                not killed(member) and name not in HELPERS and string(member.get("role")) not in HELPERS
+                for name, member in members.items())
         last_post = next((post["time"] for post in reversed(posts) if timestamp(post["time"]) is not None), None)
         last_activity = timestamp(last_post) or (version[2] / 1e9 if version else None) or timestamp(meta.get("created_at")) or 0
         title = compact(data.get("title") or meta.get("title"), 240) or swarm_id
@@ -201,6 +212,59 @@ def discover_swarms(root=None):
 def valid_id(value):
     # Member conversation IDs are directory names, never paths.
     return isinstance(value, str) and bool(re.fullmatch(r"[\w-]+", value))
+
+
+def swarm_for_conversation(swarms, conversation_id):
+    """Match Antigravity's swarm_board rule: the coordinator or any member conversation owns the swarm."""
+    if not valid_id(conversation_id):
+        return None
+    return next((item for item in swarms if item[0]["swarm_id"] == conversation_id or any(
+        member.get("conversation_id") == conversation_id for member in item[2].values())), None)
+
+
+@lru_cache(maxsize=2048)
+def head_has_user_request(path, head_size):
+    # Only the first TRANSCRIPT_HEAD bytes are read, so the answer is stable once the head is full.
+    try:
+        with path.open("rb") as stream:
+            return b"<USER_REQUEST>" in stream.read(head_size)
+    except OSError:
+        return False
+
+
+def resolve_active_conversation(root=None, state_root=None, swarms=None):
+    """Best-effort ID of the top-level conversation the user last used, from disk alone."""
+    root = brain_root() if root is None else Path(root)
+    # Worker and subagent conversations are children of the user's session, never the session itself.
+    children = {member.get("conversation_id")
+                for _, _, members, _, _ in (discover_swarms(root) if swarms is None else swarms)
+                for name, member in members.items() if not is_coordinator(name, member)}
+    transcripts = []
+    try:
+        children.update(path.stem for path in root.glob("*/.system_generated/subagents/*.json"))
+        for path in root.glob("*/.system_generated/logs/transcript.jsonl"):
+            cid = path.parent.parent.parent.name
+            if cid not in children:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                transcripts.append((stat.st_mtime, cid, path, min(stat.st_size, TRANSCRIPT_HEAD)))
+    except OSError:
+        pass
+    best = None
+    if state_root is not None:
+        record = read_object(Path(state_root) / "active_conversation.json")
+        cid, updated = record.get("conversation_id"), timestamp(record.get("updated_at"))
+        if valid_id(cid) and cid not in children and updated is not None:
+            best = (updated, cid)
+    for mtime, cid, path, head_size in sorted(transcripts, key=lambda item: item[:2], reverse=True):
+        if best and mtime <= best[0]:
+            break
+        if head_has_user_request(path, head_size):
+            best = (mtime, cid)
+            break
+    return best[1] if best else None
 
 
 def transcript_lines(path, size):
@@ -709,7 +773,10 @@ def build_swarm_snapshot(task_summaries=(), *, swarm_id=None, swarm_member=None,
     unread = {seq for edge in topology["edges"] if edge["target"] in cursors
               for seq in edge["seqs"] if seq > cursors[edge["target"]]}
     head = posts[-1]["seq"] if posts else 0
-    active = summary["active"] or any(agent["alive"] and not agent.get("is_system_helper") for agent in agents)
+    # The coordinator chatting on later, unrelated turns must not revive a finished swarm.
+    live_workers = any(agent["alive"] and agent["role"] != "coordinator" and not agent.get("is_system_helper")
+                       for agent in agents)
+    active = summary["active"] or (not summary["swarm_done"] and live_workers)
     visible_posts = [{**post, "text": post["text"][:12000]} for post in posts[-BOARD_POST_LIMIT:]]
     output["selected_swarm"] = {**summary, "active": active, "plan": plan, "agents": agents, "topology": topology,
                                 "board": visible_posts, "board_head": head, "board_count": len(posts),

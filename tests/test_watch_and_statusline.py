@@ -444,6 +444,23 @@ class MonitorTests(unittest.TestCase):
         self.assertNotIn("innerHTML", self.html)
         self.assertLess(MONITOR.stat().st_size, 220 * 1024)
 
+    def test_conversation_pane_scopes_the_swarm_view_to_its_session(self):
+        script, = self.document.scripts
+        for token in ('const surface = () => hostCanMessage ? "conversation" : "global";',
+                      "args.surface = surface();",
+                      "if (hostConversationId) args.conversation_id = hostConversationId;",
+                      "(swarmPinned || !hostCanMessage) && swarmId",
+                      "data.active_conversation_id !== activeConversationId",
+                      "if (!swarmPinned) swarmId = selectedSwarm?.swarm_id || \"\";",
+                      'homeView = selectedSwarm?.active ? "swarm" : "tasks";',
+                      '!("active_conversation_id" in data)',
+                      "No active swarm in this session.", "Past swarms (", "← Current session"):
+            with self.subTest(token=token):
+                self.assertIn(token, script)
+        # A stale auto-selected swarm must never ride along on a conversation-scoped poll.
+        self.assertNotIn("if (swarmId) args.swarm_id = swarmId;", script)
+        self.assertNotIn('homeView = swarms.length ? "swarm" : "tasks";', script)
+
     def test_monitor_rating_filters(self):
         script, = self.document.scripts
         for token in ("function isRated(task)", "task?.feedback?.rating != null && task.feedback.rating > 0",

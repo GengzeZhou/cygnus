@@ -2148,11 +2148,50 @@ def fit_swarm_budget(snapshot, content, *, include_detail):
                                       if edge["source"] in ids and edge["target"] in ids]
 
 
-def swarm_detail_snapshot(args, discovered):
+def resolve_session_scope(args, meta, discovered=None):
+    """Find the conversation a Studio pane belongs to: explicit ID, then the focused hub page, then disk."""
+    meta = meta if isinstance(meta, dict) else {}
+    context = meta.get("com.google.antigravity/context")
+    explicit = [cid for cid in (args.get("conversation_id"), meta.get("conversationId"),
+                                meta.get("com.google.antigravity/conversationId"),
+                                context.get("conversationId") if isinstance(context, dict) else None)
+                if isinstance(cid, str)]
+    cid = next((cid for cid in explicit if swarm_bridge.valid_id(cid)), "" if "" in explicit else None)
+    if cid is not None:
+        return {"mode": "conversation" if cid else "new_session", "conversation_id": cid, "authoritative": True}
+    if (bridge := COMPOSER_BRIDGE) is not None and (route := bridge.active_session()):
+        return route
+    # Disk only shows where the user last sent a message, not a new conversation still awaiting one.
+    cid = swarm_bridge.resolve_active_conversation(swarm_bridge.brain_root(), STATE_ROOT, discovered)
+    return {"mode": "conversation", "conversation_id": cid or "", "authoritative": False}
+
+
+def scope_swarms(args, meta, discovered):
+    """Limit a conversation pane to its own session's swarm. Other surfaces keep every swarm."""
+    if args.get("surface") != "conversation":
+        return discovered, {}
+    scope = resolve_session_scope(args, meta, discovered)
+    session = {"active_conversation_id": scope["conversation_id"],
+               "archived_swarms": [item[0] for item in discovered]}
+    swarm_id = args.get("swarm_id")
+    if swarm_id and any(item[0]["swarm_id"] == swarm_id for item in discovered):
+        # The model or the user asked for this swarm by name, such as when inspecting a past one.
+        return discovered, session
+    matched = None
+    if scope["mode"] != "new_session" and scope["conversation_id"]:
+        matched = swarm_bridge.swarm_for_conversation(discovered, scope["conversation_id"])
+    # A guess from disk may still name the previous conversation, so it only vouches for a running swarm.
+    if matched and (scope["authoritative"] or matched[0]["active"]):
+        return [matched], session
+    return [], session
+
+
+def swarm_detail_snapshot(args, discovered, meta=None):
     # Directory names are the persisted task IDs. Only open metadata for links
     # in the selected swarm, leaving task analytics and rollout histories alone.
+    scoped, session = scope_swarms(args, meta, discovered)
     try:
-        catalog = {path.name: path for path in TASKS_ROOT.iterdir() if path.is_dir()} if discovered else {}
+        catalog = {path.name: path for path in TASKS_ROOT.iterdir() if path.is_dir()} if scoped else {}
     except OSError:
         catalog = {}
 
@@ -2167,8 +2206,8 @@ def swarm_detail_snapshot(args, discovered):
                 "worktree_branch": (meta.get("worktree") or {}).get("branch")}
 
     result = {"server_time": utc_now_iso(), "tasks": [], "selected_task": None,
-              "accounts": get_accounts_snapshot(load_cached_quota()),
-              **monitor_swarm(args, discovered, catalog, load_summary, telemetry.external_feedback(STATE_ROOT))}
+              "accounts": get_accounts_snapshot(load_cached_quota()), **session,
+              **monitor_swarm(args, scoped, catalog, load_summary, telemetry.external_feedback(STATE_ROOT))}
     content = "Cygnus · Swarm session"
     detail = result.pop("swarm_member_detail")
     fit_swarm_budget(result, content, include_detail=detail is not None)
@@ -2234,7 +2273,7 @@ def handle_cygnus_accounts(args: Dict[str, Any]) -> Dict[str, Any]:
     return {**login, "accounts": accounts, "quota": quota}
 
 
-def handle_cygnus_monitor(args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+def handle_cygnus_monitor(args: Dict[str, Any], meta: Any = None) -> Tuple[Dict[str, Any], str]:
     global QUOTA_BOOTSTRAP_ATTEMPTED
     limit = task_limit(args)
     selected_id = telemetry.validate_session_id(args["task_id"]) if "task_id" in args else None
@@ -2246,7 +2285,8 @@ def handle_cygnus_monitor(args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
         posts = swarm_bridge.replay_page(discovered, args.get("swarm_id"), seq, args.get("replay_before") is True)
         return {"replay_posts": posts, "accounts": get_accounts_snapshot(load_cached_quota())}, f"Swarm replay near post #{seq}"
     if limit == 0 and not selected_id and args.get("swarm_member") and args.get("include_detail"):
-        return swarm_detail_snapshot(args, discovered)
+        return swarm_detail_snapshot(args, discovered, meta)
+    scoped, session = scope_swarms(args, meta, discovered)
     tasks = list_task_metadata()
     records = telemetry.load_or_build_records(STATE_ROOT)
     by_task_id = {record["task_id"]: record for record in records}
@@ -2323,7 +2363,8 @@ def handle_cygnus_monitor(args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
         "accounts": get_accounts_snapshot(quota),
         "settings": load_settings(),
         "telemetry_dir": str(STATE_ROOT),
-        **monitor_swarm(args, discovered, catalog, load_summary, feedback),
+        **session,
+        **monitor_swarm(args, scoped, catalog, load_summary, feedback),
     }
     lines = [f"Cygnus: {active_count} active, {len(task_ids)} total"]
     visible = summaries + ([selected] if selected and selected not in summaries else [])
@@ -2714,6 +2755,9 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "view": {"type": "string", "enum": ["swarm", "tasks", "analytics"]},
                 "swarm_id": {"type": "string"},
                 "swarm_member": {"type": "string"},
+                "surface": {"type": "string", "enum": ["conversation", "global"],
+                            "description": "conversation limits the Swarm view to the current session's swarm."},
+                "conversation_id": {"type": "string"},
                 "replay_seq": {"type": "integer", "minimum": 1, "description": "Read a replay window around this board sequence in swarm_id."},
                 "replay_before": {"type": "boolean", "description": "Seek backward when replay_seq falls between posts."},
             },
@@ -2752,7 +2796,7 @@ def dispatch_tool_call(req_id: Any, params: Dict[str, Any], progress_token: Any 
             payload = handle_cygnus_accounts(arguments)
             structured, is_err = payload, False
         elif tool_name == "cygnus_monitor":
-            payload, content_text = handle_cygnus_monitor(arguments)
+            payload, content_text = handle_cygnus_monitor(arguments, meta=params.get("_meta"))
             structured, is_err = payload, False
         else:
             send_error(req_id, -32602, f"Unknown tool: {tool_name}")

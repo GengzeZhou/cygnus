@@ -299,6 +299,17 @@ def update_state(state_path, conversation_id, transcript_path, state_root, live_
     return summaries
 
 
+def record_active_conversation(state_root, conversation_id):
+    """Tell Cygnus Studio which conversation the user last spoke in, for session-scoped views."""
+    from telemetry import atomic_output, utc_now
+
+    try:
+        with atomic_output(state_root / "active_conversation.json") as output:
+            json.dump({"conversation_id": conversation_id, "updated_at": utc_now()}, output)
+    except OSError:
+        pass
+
+
 def main():
     from cygnus_platform import configure_stdio, file_lock
     from telemetry import default_state_root
@@ -317,6 +328,8 @@ def main():
     if not isinstance(conversation_id, str):
         conversation_id = ""
     state_root = default_state_root()
+    if conversation_id and live_input:
+        record_active_conversation(state_root, conversation_id)
     directory = state_root / "hook_state"
     directory.mkdir(parents=True, exist_ok=True)
     state_path = directory / (safe_conversation_id(conversation_id) + ".json")

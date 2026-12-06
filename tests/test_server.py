@@ -1460,6 +1460,147 @@ class ServerTests(ServerHarness):
         self.assertIn("already exists", self.call("cygnus_dispatch", error=True, **arguments)["error"])
 
 
+class SessionScopeTests(unittest.TestCase):
+    OLD = "56b75e68-1f0c-4b7e-9a57-3f6f4f0f8a11"
+    NEW = "e1d80c07-7c2b-4f52-8d39-0a4a4f1c9d22"
+    WORKER = "9f3a1c55-worker"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="cygnus-scope-tests-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.brain = self.root / "brain"
+        self.state = self.root / "state"
+        self.server = load_server()
+        patches = (
+            mock.patch.dict(os.environ, {"ANTIGRAVITY_BRAIN_DIR": str(self.brain),
+                                         "CYGNUS_CLAUDE_DIR": str(self.root / "claude")}),
+            mock.patch.multiple(self.server, STATE_ROOT=self.state, TASKS_ROOT=self.state / "tasks",
+                                COMPOSER_BRIDGE=None, load_cached_quota=mock.Mock(return_value={}),
+                                refresh_all_quotas=mock.Mock(), get_accounts_snapshot=mock.Mock(return_value={})),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.swarm(killed=False)
+        self.transcript(self.OLD, 1000)
+        self.transcript(self.WORKER, 3000)
+
+    def swarm(self, *, killed):
+        path = self.brain / self.OLD / ".system_generated" / "swarm" / "members.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"title": "Previous session", "members": {
+            "coordinator": {"conversation_id": self.OLD, "role": "coordinator", "killed": False},
+            "builder": {"conversation_id": self.WORKER, "role": "worker", "killed": killed},
+            "monitor": {"conversation_id": "monitor-cid", "role": "monitor", "killed": False},
+        }}), encoding="utf-8")
+
+    def transcript(self, cid, mtime):
+        path = self.brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"type": "USER_INPUT", "content": "<USER_REQUEST>\nHi\n</USER_REQUEST>"}) + "\n",
+                        encoding="utf-8")
+        os.utime(path, (mtime, mtime))
+
+    def monitor(self, meta=None, **args):
+        snapshot, _ = self.server.handle_cygnus_monitor({"limit": 0, **args}, meta=meta)
+        return snapshot
+
+    def scoped(self, meta=None, **args):
+        snapshot = self.monitor(meta, surface="conversation", **args)
+        self.assertEqual([swarm["swarm_id"] for swarm in snapshot["archived_swarms"]], [self.OLD])
+        selected = snapshot["selected_swarm"]
+        return ([swarm["swarm_id"] for swarm in snapshot["swarms"]], selected and selected["swarm_id"],
+                snapshot["active_conversation_id"])
+
+    def test_new_session_never_shows_another_conversations_swarm(self):
+        for snapshot in (self.monitor(), self.monitor(surface="global")):
+            self.assertEqual(snapshot["selected_swarm"]["swarm_id"], self.OLD)
+            self.assertEqual([swarm["swarm_id"] for swarm in snapshot["swarms"]], [self.OLD])
+            self.assertNotIn("active_conversation_id", snapshot)
+            self.assertNotIn("archived_swarms", snapshot)
+        self.assertEqual(self.scoped(), ([self.OLD], self.OLD, self.OLD))
+
+        # The user sent the first message of a new session while the old swarm is still running.
+        self.transcript(self.NEW, 2000)
+        self.assertEqual(self.scoped(), ([], None, self.NEW))
+        detail = self.monitor(surface="conversation", swarm_member="builder", include_detail=True)
+        self.assertEqual((detail["swarms"], detail["selected_swarm"], detail["swarm_member_detail"]), ([], None, None))
+        self.assertEqual(detail["active_conversation_id"], self.NEW)
+        self.assertEqual(self.scoped(swarm_id="missing"), ([], None, self.NEW))
+
+        # The hook reports the new session before its transcript exists.
+        (self.brain / self.NEW / ".system_generated" / "logs" / "transcript.jsonl").unlink()
+        self.assertEqual(self.scoped()[1:], (self.OLD, self.OLD))
+        self.state.mkdir(exist_ok=True)
+        (self.state / "active_conversation.json").write_text(
+            json.dumps({"conversation_id": self.NEW, "updated_at": "2026-12-06T10:00:00Z"}), encoding="utf-8")
+        self.assertEqual(self.scoped(), ([], None, self.NEW))
+
+    def test_disk_fallback_shows_only_a_running_swarm_of_the_last_conversation(self):
+        self.swarm(killed=True)
+        self.assertFalse(self.monitor()["selected_swarm"]["active"])
+        # The user may have opened a new conversation without sending a message yet.
+        self.assertEqual(self.scoped(), ([], None, self.OLD))
+        selected = self.monitor(surface="conversation", swarm_id=self.OLD)
+        self.assertEqual(selected["selected_swarm"]["swarm_id"], self.OLD)
+        self.assertEqual((selected["selected_swarm"]["active"], selected["selected_swarm"]["swarm_done"]), (False, True))
+        self.assertEqual([swarm["swarm_id"] for swarm in selected["swarms"]], [self.OLD])
+        detail = self.monitor(surface="conversation", swarm_id=self.OLD, swarm_member="builder", include_detail=True)
+        self.assertEqual(detail["swarm_member_detail"]["task_id"], "builder")
+        self.assertEqual(detail["active_conversation_id"], self.OLD)
+        self.swarm(killed=False)
+        self.assertEqual(self.scoped(), ([self.OLD], self.OLD, self.OLD))
+        self.assertTrue(self.monitor(surface="conversation")["selected_swarm"]["active"])
+
+    def test_explicit_and_composer_sessions_are_authoritative(self):
+        self.swarm(killed=True)
+        self.transcript(self.NEW, 2000)
+        shown = ([self.OLD], self.OLD)
+        self.assertEqual(self.scoped(conversation_id=self.OLD), (*shown, self.OLD))
+        self.assertEqual(self.scoped(conversation_id=self.WORKER), (*shown, self.WORKER))
+        self.assertEqual(self.scoped(conversation_id=self.NEW), ([], None, self.NEW))
+        self.assertEqual(self.scoped(conversation_id=""), ([], None, ""))
+        self.assertEqual(self.scoped(conversation_id="../" + self.OLD), ([], None, self.NEW))
+        for meta in ({"conversationId": self.OLD}, {"com.google.antigravity/conversationId": self.OLD},
+                     {"com.google.antigravity/context": {"conversationId": self.OLD}}):
+            with self.subTest(meta=meta):
+                self.assertEqual(self.scoped(meta), (*shown, self.OLD))
+        for meta in ("conversationId", [], {"conversationId": 7}, {"com.google.antigravity/context": self.OLD}):
+            with self.subTest(meta=meta):
+                self.assertEqual(self.scoped(meta), ([], None, self.NEW))
+        self.assertEqual(self.scoped({"conversationId": self.OLD}, conversation_id=self.NEW), ([], None, self.NEW))
+
+        bridge = mock.Mock()
+        with mock.patch.object(self.server, "COMPOSER_BRIDGE", bridge):
+            bridge.active_session.return_value = {"mode": "conversation", "conversation_id": self.OLD,
+                                                  "authoritative": True}
+            self.assertEqual(self.scoped(), (*shown, self.OLD))
+            bridge.active_session.return_value = {"mode": "new_session", "conversation_id": "", "authoritative": True}
+            self.assertEqual(self.scoped(), ([], None, ""))
+            self.assertEqual(self.scoped(conversation_id=self.OLD), (*shown, self.OLD))
+            self.assertEqual(self.monitor()["selected_swarm"]["swarm_id"], self.OLD)
+            # A hub page that is not showing a conversation leaves the decision to the disk fallback.
+            bridge.active_session.return_value = None
+            self.assertEqual(self.scoped(), ([], None, self.NEW))
+
+    def test_tool_call_forwards_request_metadata_and_schema_lists_the_scope(self):
+        properties = next(tool for tool in self.server.TOOL_DEFINITIONS
+                          if tool["name"] == "cygnus_monitor")["inputSchema"]["properties"]
+        self.assertEqual(properties["surface"]["enum"], ["conversation", "global"])
+        self.assertEqual(properties["conversation_id"], {"type": "string"})
+        self.swarm(killed=True)
+        self.transcript(self.NEW, 2000)
+        for meta, expected in (({"conversationId": self.OLD, "progressToken": 3}, self.OLD), (None, None)):
+            with mock.patch.object(self.server, "send_result") as send:
+                self.server.dispatch_tool_call(1, {"name": "cygnus_monitor", "_meta": meta,
+                                                   "arguments": {"limit": 0, "surface": "conversation"}})
+            result = send.call_args.args[1]
+            self.assertFalse(result["isError"])
+            selected = result["structuredContent"]["selected_swarm"]
+            self.assertEqual(selected and selected["swarm_id"], expected)
+
+
 class ServerLogoTests(unittest.TestCase):
     def test_load_logo_prefers_bundle_then_standalone_then_embedded(self):
         server = load_server()

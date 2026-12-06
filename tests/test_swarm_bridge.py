@@ -275,6 +275,89 @@ class SwarmBridgeTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ANTIGRAVITY_BRAIN_DIR": str(self.brain)}):
             self.assertEqual(bridge.brain_root(), self.brain)
 
+    def summary(self):
+        return next(item[0] for item in bridge.discover_swarms(self.brain) if item[0]["swarm_id"] == "hybrid")
+
+    def test_swarm_is_finished_once_every_worker_is_killed(self):
+        self.assertEqual((self.summary()["active"], self.summary()["swarm_done"]), (True, False))
+        workers = {name: {"conversation_id": name + "-cid", "role": "worker", "phase": "KILLED", "killed": True}
+                   for name in ("alpha", "beta", "gamma", "delta", "epsilon")}
+        members = {"coordinator": {"conversation_id": "coord-cid", "role": "coordinator", "killed": False},
+                   **workers, "monitor": {"conversation_id": "monitor-cid", "role": "monitor", "killed": False}}
+        self.write(self.swarm / "members.json", {"title": "Finished", "members": members})
+        self.assertEqual((self.summary()["active"], self.summary()["swarm_done"]), (False, True))
+        # The coordinator is the main conversation: a later unrelated turn must not revive the swarm.
+        self.journal(self.transcript("coord-cid"), [
+            self.step(0, "PLANNER_RESPONSE", "13:00:00", status="RUNNING", content="Answering another question"),
+        ])
+        swarm = self.snapshot()["selected_swarm"]
+        agents = {agent["name"]: agent for agent in swarm["agents"]}
+        self.assertTrue(agents["coordinator"]["alive"])
+        self.assertEqual((swarm["active"], swarm["swarm_done"]), (False, True))
+
+        members["alpha"] = {"conversation_id": "alpha-cid", "role": "worker", "phase": "RUNNING"}
+        self.write(self.swarm / "members.json", {"title": "Running again", "members": members})
+        self.assertEqual((self.summary()["active"], self.summary()["swarm_done"]), (True, False))
+        self.write(self.swarm / "members.json", {"members": {"coordinator": members["coordinator"],
+                                                             "monitor": members["monitor"]}})
+        self.assertEqual((self.summary()["active"], self.summary()["swarm_done"]), (True, False))
+
+    def test_coordinator_done_settles_a_swarm_until_another_run_starts(self):
+        posts = [
+            {"seq": 1, "agent": "coordinator", "kind": "brief", "text": "@claude-verifier First run"},
+            {"seq": 2, "agent": "coordinator", "text": "[done] First run complete"},
+        ]
+        self.journal(self.swarm / "board.jsonl", posts)
+        self.journal(self.transcript("verify-cid"), [
+            self.step(0, "PLANNER_RESPONSE", "12:03:00", status="RUNNING", content="Still tidying up"),
+        ])
+        self.assertEqual((self.summary()["active"], self.summary()["swarm_done"]), (False, True))
+        self.assertFalse(self.snapshot()["selected_swarm"]["active"])
+        self.journal(self.swarm / "board.jsonl", posts + [{"seq": 3, "agent": "monitor", "text": "Recorded"}])
+        self.assertFalse(self.summary()["active"])
+        self.journal(self.swarm / "board.jsonl", posts + [
+            {"seq": 3, "agent": "coordinator", "kind": "brief", "text": "@claude-verifier Second run"}])
+        self.assertEqual((self.summary()["active"], self.summary()["swarm_done"]), (True, True))
+        self.assertTrue(self.snapshot()["selected_swarm"]["active"])
+        self.members["claude-verifier"]["killed"] = True
+        self.write(self.swarm / "members.json", {"members": self.members})
+        self.assertFalse(self.summary()["active"])
+
+    def test_conversation_ownership_and_active_conversation_resolution(self):
+        swarms = bridge.discover_swarms(self.brain)
+        for cid in ("hybrid", "coord-cid", "stats-cid", "monitor-cid"):
+            self.assertEqual(bridge.swarm_for_conversation(swarms, cid)[0]["swarm_id"], "hybrid")
+        for cid in ("e1d80c07-new", "", None, 7, "../hybrid"):
+            self.assertIsNone(bridge.swarm_for_conversation(swarms, cid))
+
+        state = self.root / "state"
+        self.assertIsNone(bridge.resolve_active_conversation(self.root / "missing", state))
+        # Worker transcripts and subagents never count, however recent they are.
+        self.assertIsNone(bridge.resolve_active_conversation(self.brain, state))
+        request = self.step(0, "USER_INPUT", "11:00:00", content="<USER_REQUEST>\nHello\n</USER_REQUEST>")
+        for cid, mtime in (("coord-cid", 1000), ("e1d80c07-new", 2000), ("no-request", 4000), ("stats-cid", 5000),
+                           ("helper-cid", 6000)):
+            self.journal(self.transcript(cid), [request if cid != "no-request" else self.step(0, "GENERIC", "11:00:00")])
+            os.utime(self.transcript(cid), (mtime, mtime))
+        self.write(self.swarm.parent / "subagents" / "helper-cid.json", {})
+        self.assertEqual(bridge.resolve_active_conversation(self.brain), "e1d80c07-new")
+        self.assertEqual(bridge.resolve_active_conversation(self.brain, state, swarms), "e1d80c07-new")
+        os.utime(self.transcript("coord-cid"), (3000, 3000))
+        self.assertEqual(bridge.resolve_active_conversation(self.brain, state), "coord-cid")
+
+        record = state / "active_conversation.json"
+        self.write(record, {"conversation_id": "e1d80c07-new", "updated_at": "1970-01-01T00:50:01Z"})
+        self.assertEqual(bridge.resolve_active_conversation(self.brain, state), "e1d80c07-new")
+        self.write(record, {"conversation_id": "56b75e68-unsent", "updated_at": "1970-01-01T00:40:00Z"})
+        self.assertEqual(bridge.resolve_active_conversation(self.brain, state), "coord-cid")
+        for invalid in ({"conversation_id": "stats-cid", "updated_at": "2030-01-01T00:00:00Z"},
+                        {"conversation_id": "../escape", "updated_at": "2030-01-01T00:00:00Z"},
+                        {"conversation_id": "e1d80c07-new", "updated_at": "soon"}, []):
+            self.write(record, invalid)
+            self.assertEqual(bridge.resolve_active_conversation(self.brain, state), "coord-cid")
+        self.write(record, {"conversation_id": "56b75e68-unsent", "updated_at": "2030-01-01T00:00:00Z"})
+        self.assertEqual(bridge.resolve_active_conversation(self.brain, state), "56b75e68-unsent")
+
     def test_large_transcript_keeps_creation_time_and_complete_tail(self):
         transcript = self.transcript("stats-cid")
         filler = self.step(10, "PLANNER_RESPONSE", "11:26:27", content="x" * (1024 * 1024))

@@ -125,7 +125,7 @@ python3 scripts/install.py --uninstall
 
 | 标签页 | 可以查看或执行的操作 |
 | --- | --- |
-| **Swarm（群组）** | 调用 `cygnus_monitor(view="swarm")` 打开 Antigravity 原生 Swarm 消息板。16 位像素风格的 Swan Pond 用天鹅代表各个智能体。可切换到 **Mentions** 查看提及关系，或逐条回放消息。点击池中的天鹅或 Agent View Wall 上的智能体可打开会话。 |
+| **Swarm（群组）** | 调用 `cygnus_monitor(view="swarm")` 打开 Antigravity 原生 Swarm 消息板。16 位像素风格的 Swan Pond 用天鹅代表各个智能体。可切换到 **Mentions** 查看提及关系，或逐条回放消息。点击池中的天鹅或 Agent View Wall 上的智能体可打开会话。在对话面板中，此页只显示当前会话的 Swarm；可通过 **Past swarms** 查看以前的 Swarm，再点击 **← Current session** 返回。 |
 | **Tasks（任务）** | 在同一目录浏览托管的 Codex 工作树、本地 Claude Code 会话，以及 Antigravity 中的 Claude 和 Gemini 会话。打开会话可查看提示词、活动、模型、推理强度和用量，还可给会话评分或取消运行中的托管任务。 |
 | **Analytics（分析）** | 按提供方、模型和推理强度比较会话数、耗时、token 用量、返工情况和评分。历史记录保留失败任务，汇总时会将其排除。 |
 | **Accounts（账号）** | 连接并验证 Claude Code、Codex CLI 和 Antigravity。每张账号卡片显示 CLI 安装情况、登录状态，以及提供方返回的订阅详情。 |
@@ -165,7 +165,7 @@ Antigravity 预加载全部 8 个工具。派发和续接在后台运行，其�
 | `cygnus_cancel` | `task_id`。 | 停止运行中的本地 CLI 任务及其子进程。 |
 | `cygnus_cleanup_worktree` | `task_id`。可选 `delete_branch` 和 `force`，均默认为 `false`。 | 审查并集成后移除托管工作树。强制清理可能丢弃本地更改、删除未合并的分支。 |
 | `cygnus_accounts` | 可选 `action`，取值为 `status`（默认）、`refresh` 或 `login`。登录时必须指定 `provider` 为 `claude_code`、`codex` 或 `antigravity`。 | 查看订阅状态、刷新账号与配额读数，或一键启动独立的浏览器登录流程。 |
-| `cygnus_monitor` | 可选 `view`（`swarm`、`tasks` 或 `analytics`），以及 `task_id`、`limit`、`include_detail`、`refresh_quota`、`swarm_id`、`swarm_member`、`replay_seq`、`replay_before`。 | 打开 Studio，或获取结构化快照、指定任务详情或一段消息板记录。打开 Studio 后可点击 **Accounts** 进入账号页。 |
+| `cygnus_monitor` | 可选 `view`（`swarm`、`tasks` 或 `analytics`），以及 `task_id`、`limit`、`include_detail`、`refresh_quota`、`swarm_id`、`swarm_member`、`replay_seq`、`replay_before`。Studio 还会传入 `surface` 和 `conversation_id`，将 Swarm 页限定在当前会话。 | 打开 Studio，或获取结构化快照、指定任务详情或一段消息板记录。打开 Studio 后可点击 **Accounts** 进入账号页。 |
 
 ### 本地路由如何选择订阅
 

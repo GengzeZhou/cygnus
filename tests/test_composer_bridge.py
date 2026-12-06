@@ -156,9 +156,13 @@ function tick(ms) {
   now = end;
 }
 
+const hostCalls = [];
+const routes = () => hostCalls.filter(call => call.method === "active_route").map(call => call.params);
 Object.assign(globalThis, {
+  location: { pathname: "/" },
   document: Object.assign(new EventTarget(), {
-    documentElement: root, head, body,
+    documentElement: root, head, body, visibilityState: "visible", focused: true,
+    hasFocus() { return this.focused; },
     createElement: tag => new Element(tag),
     createElementNS: (_, tag) => new Element(tag),
     querySelectorAll: selector => {
@@ -181,13 +185,31 @@ Object.assign(globalThis, {
   clearTimeout: id => timers.delete(id),
   requestAnimationFrame: run => setTimeout(run, 16),
   cancelAnimationFrame: id => clearTimeout(id),
-  __cygnusHost() {},
+  __cygnusHost(payload) { hostCalls.push(JSON.parse(payload)); },
   __cygnusWidget: {dispose() { previousWidgetDisposed = true; }},
 });
 require(process.argv[2]);
 
 assert.equal(previousWidgetDisposed, true);
 const widget = globalThis.__cygnusWidget;
+assert.deepEqual(routes(), [{ pathname: "/", visible: true, focused: true }]);
+location.pathname = "/c/thread-b";
+reportMutation([{ target: body }]);
+tick(16);
+reportMutation([{ target: body }]);
+tick(16);
+document.focused = false;
+window.dispatchEvent(new Event("blur"));
+document.visibilityState = "hidden";
+document.dispatchEvent(new Event("visibilitychange"));
+location.pathname = "/c/thread-a";
+window.dispatchEvent(new Event("popstate"));
+assert.deepEqual(routes().slice(1), [
+  { pathname: "/c/thread-b", visible: true, focused: true },
+  { pathname: "/c/thread-b", visible: true, focused: false },
+  { pathname: "/c/thread-b", visible: false, focused: false },
+  { pathname: "/c/thread-a", visible: false, focused: false },
+]);
 const tabIcon = control => control.querySelector("svg[data-cygnus-icon]");
 for (const item of [cygnus, plainButton]) {
   assert.equal(item.fallback.attributes["data-cygnus-fallback"], "true");
@@ -322,6 +344,9 @@ assert.equal(pill.dataset.open, "false");
 fire(button, "pointerenter");
 tick(150);
 assertHidden();
+location.pathname = "/";
+window.dispatchEvent(new Event("popstate"));
+assert.equal(routes().length, 5);
 """
         result = run_node_fixture(script, self.widget)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -548,6 +573,23 @@ class LocalCdpTests(unittest.TestCase):
         evaluate = self.await_request("Runtime.evaluate", "__fixtureLoaded")["params"]
         self.assertEqual(evaluate, {"expression": install["source"], "contextId": 7})
         self.await_request("Runtime.evaluate", "onHostState")
+        conversation = {"mode": "conversation", "conversation_id": "thread", "authoritative": True}
+        self.assertEqual(composer.active_session(), conversation)
+        channel.binding({"id": "route", "method": "active_route",
+                         "params": {"pathname": "/", "visible": True, "focused": True}})
+        self.await_request("Runtime.evaluate", 'onHostReply("route", true')
+        self.assertEqual(composer.active_session(),
+                         {"mode": "new_session", "conversation_id": "", "authoritative": True})
+        # The unchanged target list must not undo the widget's newer report.
+        time.sleep(0.12)
+        self.assertEqual(composer.active_session()["mode"], "new_session")
+        channel.binding({"id": "bad-route", "method": "active_route", "params": {"pathname": 7}})
+        self.await_request("Runtime.evaluate", 'onHostReply("bad-route", false')
+        self.server.targets[0]["url"] = self.origin + "/c/thread/artifacts"
+        deadline = time.monotonic() + 4
+        while composer.active_session() != conversation and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(composer.active_session(), conversation)
 
         channel.binding('{"id":"malformed","method":')
         channel.binding({"id": "oversize", "method": "set_fast_mode",
@@ -603,6 +645,43 @@ class LocalCdpTests(unittest.TestCase):
         self.await_request("Runtime.evaluate", "__fixtureLoaded")
         composer.stop()
         log.assert_not_called()
+
+    def test_active_session_prefers_the_focused_then_visible_then_latest_route(self):
+        composer = bridge.ComposerBridge(mock.Mock(), mock.Mock(), mock.Mock())
+        self.assertIsNone(composer.active_session())
+        first, second, third = (mock.Mock(closed=False) for _ in range(3))
+
+        def report(client, pathname, visible, focused):
+            self.assertTrue(composer._workers.acquire(blocking=False))
+            with mock.patch.object(composer, "_evaluate") as evaluate:
+                composer._serve(client, 7, {"id": "route", "method": "active_route", "params": {
+                    "pathname": pathname, "visible": visible, "focused": focused}})
+            self.assertIn('onHostReply("route", true', evaluate.call_args.args[2])
+
+        def conversation(cid):
+            return {"mode": "conversation", "conversation_id": cid, "authoritative": True}
+
+        with composer._lock:
+            for client, pathname in ((first, "/c/56b75e68-old"), (second, "/"), (third, "/powertools")):
+                composer._contexts[client] = 7
+                composer._track_route(client, pathname)
+        self.assertIsNone(composer.active_session())
+        report(third, "/powertools", False, False)
+        self.assertEqual(composer.active_session(), {"mode": "new_session", "conversation_id": "", "authoritative": True})
+        report(first, "/c/56b75e68-old/", True, False)
+        self.assertEqual(composer.active_session(), conversation("56b75e68-old"))
+        report(second, "/", True, True)
+        self.assertEqual(composer.active_session(), {"mode": "new_session", "conversation_id": "", "authoritative": True})
+        report(second, "/c/e1d80c07-new", True, True)
+        self.assertEqual(composer.active_session(), conversation("e1d80c07-new"))
+        report(second, "/c/../etc", True, True)
+        self.assertIsNone(composer.active_session())
+        second.closed = True
+        self.assertEqual(composer.active_session(), conversation("56b75e68-old"))
+        report(mock.Mock(closed=False), "/c/unattached", True, True)
+        self.assertEqual(composer.active_session(), conversation("56b75e68-old"))
+        composer.stop()
+        self.assertIsNone(composer.active_session())
 
     def test_permission_rpc_without_callback(self):
         composer = bridge.ComposerBridge(mock.Mock(), mock.Mock(), mock.Mock())

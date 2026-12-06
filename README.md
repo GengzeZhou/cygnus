@@ -125,7 +125,7 @@ Open Cygnus Studio in Antigravity's side panel or full-page view. Studio updates
 
 | Studio tab | What you can do |
 | --- | --- |
-| **Swarm** | Call `cygnus_monitor(view="swarm")` to open a native Antigravity swarm board. Follow its agents in the 16-bit Swan Pond, switch to **Mentions** to trace messages, or step through posts with the replay controls. Select an agent from the pond or Agent View Wall to inspect its session. |
+| **Swarm** | Call `cygnus_monitor(view="swarm")` to open a native Antigravity swarm board. Follow its agents in the 16-bit Swan Pond, switch to **Mentions** to trace messages, or step through posts with the replay controls. Select an agent from the pond or Agent View Wall to inspect its session. Inside a conversation, the tab shows only that session's swarm. Use **Past swarms** to inspect an earlier one and **← Current session** to return. |
 | **Tasks** | Browse managed Codex worktrees, local Claude Code sessions, and Antigravity Claude and Gemini sessions in one catalog. Open a session for its prompt history, activity, model, effort and usage. Rate a session or cancel a running managed task. |
 | **Analytics** | Compare providers, models and reasoning levels by session count, duration, tokens, rework and ratings. Failed tasks remain in history and are excluded from aggregate metrics. |
 | **Accounts** | Connect and verify Claude Code, Codex CLI and Antigravity. Each account card shows CLI availability, sign-in state and plan details when available. |
@@ -165,7 +165,7 @@ Antigravity loads all eight tools eagerly. Dispatch and resume run in the backgr
 | `cygnus_cancel` | `task_id`. | Stop a running local CLI task and its child processes. |
 | `cygnus_cleanup_worktree` | `task_id`. Optional `delete_branch` and `force`, both default `false`. | Remove the managed worktree after review and integration. Forcing cleanup can discard local changes and delete an unmerged branch. |
 | `cygnus_accounts` | Optional `action` of `status` (default), `refresh` or `login`. Login requires `provider` of `claude_code`, `codex` or `antigravity`. | Check subscription status, refresh account and quota readings, or launch the provider's detached browser sign-in flow. |
-| `cygnus_monitor` | Optional `view` of `swarm`, `tasks` or `analytics`, plus `task_id`, `limit`, `include_detail`, `refresh_quota`, `swarm_id`, `swarm_member`, `replay_seq` or `replay_before`. | Open Studio or get a structured snapshot. Select **Accounts** inside Studio. Request task detail or a window of board posts as needed. |
+| `cygnus_monitor` | Optional `view` of `swarm`, `tasks` or `analytics`, plus `task_id`, `limit`, `include_detail`, `refresh_quota`, `swarm_id`, `swarm_member`, `replay_seq` or `replay_before`. Studio also sends `surface` and `conversation_id` to limit the Swarm tab to the current session. | Open Studio or get a structured snapshot. Select **Accounts** inside Studio. Request task detail or a window of board posts as needed. |
 
 ### How local routing works
 

@@ -42,6 +42,8 @@
   let frame = 0;
   let observer;
   let disposed = false;
+  let reportedRoute = "";
+  const routeEvents = ["popstate", "focus", "blur"];
 
   const style = document.createElement("style");
   style.textContent = `
@@ -721,9 +723,24 @@
     }
   }
 
+  function currentRoute() {
+    return { pathname: location.pathname, visible: document.visibilityState === "visible", focused: document.hasFocus() };
+  }
+
+  // Cygnus Studio scopes its Swarm view to the conversation this page is showing.
+  function reportRoute() {
+    if (disposed) return;
+    const route = currentRoute();
+    const key = JSON.stringify(route);
+    if (key === reportedRoute) return;
+    reportedRoute = key;
+    request("active_route", route).catch(() => {});
+  }
+
   function reconcile() {
     frame = 0;
     if (disposed) return;
+    reportRoute();
     syncTabIcons();
     const seen = new Set();
     let added = false;
@@ -779,6 +796,8 @@
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", onScroll, true);
     preference.addEventListener("change", schedule);
+    for (const type of routeEvents) window.addEventListener(type, reportRoute);
+    document.addEventListener("visibilitychange", reportRoute);
     reconcile();
     request("state").then(onHostState).catch(() => {});
   }
@@ -793,6 +812,8 @@
     window.removeEventListener("resize", schedule);
     window.removeEventListener("scroll", onScroll, true);
     preference.removeEventListener("change", schedule);
+    for (const type of routeEvents) window.removeEventListener(type, reportRoute);
+    document.removeEventListener("visibilitychange", reportRoute);
     hideTooltip();
     close();
     for (const { host } of mounts.values()) host.remove();

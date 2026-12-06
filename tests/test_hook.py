@@ -452,6 +452,23 @@ class HookSubprocessTests(unittest.TestCase):
         self.invoke("reply to B", conversation="conv?a", transcript=transcript_b)
         self.assertEqual(self.prompts(other), {1: "reply to B"})
 
+    def test_user_turns_record_the_active_conversation(self):
+        active = self.state_root / "active_conversation.json"
+        self.invoke(conversation="56b75e68-old")
+        self.invoke("message", conversation="")
+        self.assertFalse(active.exists())
+        self.append(user("<USER_REQUEST>\nStart a swarm\n</USER_REQUEST>"))
+        self.invoke("Start a swarm", conversation="56b75e68-old")
+        record = read(active)
+        self.assertEqual(set(record), {"conversation_id", "updated_at"})
+        self.assertEqual(record["conversation_id"], "56b75e68-old")
+        self.assertRegex(record["updated_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.invoke("Hello", conversation="e1d80c07-new", transcript=self.root / "missing.jsonl")
+        self.assertEqual(read(active)["conversation_id"], "e1d80c07-new")
+        self.invoke(conversation="56b75e68-old")
+        self.assertEqual(read(active)["conversation_id"], "e1d80c07-new")
+        self.assertEqual([path.name for path in self.state_root.iterdir() if path.name.startswith(".")], [])
+
     def test_fail_open_for_invalid_inputs_and_unreadable_dependencies(self):
         for raw in ("", "{bad JSON", "[]", "null", '{"transcriptPath": 7}'):
             with self.subTest(raw=raw):
