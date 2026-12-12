@@ -12,7 +12,7 @@ Antigravity exposes the MCP server as `cygnus_cygnus` when loaded as the `cygnus
 
 Always dispatch implementation through local CLI subscriptions using `cygnus_dispatch`. Check `cygnus_accounts` for connected accounts and quota. Compare each plan's lower remaining percentage across its 5h and 7d windows and prioritize the plan with more headroom. Use `provider: "auto"` for quota routing or pin `provider: "claude_code"` or `provider: "codex"`. Use `model: "fable"` for UI, frontend, or design work on Claude Code.
 
-For parallel local Claude Code and Codex worktrees, follow `cygnus-swarm` and open Cygnus Studio with `cygnus_monitor(view="tasks")`. Use Antigravity-hosted subagents only at the user's explicit request. Local dispatch uses zero AGY 3P generation quota.
+For parallel local Claude Code and Codex worktrees, follow `cygnus-swarm` and open Cygnus Studio with `cygnus_monitor(view="swarm")`. Use Antigravity-hosted subagents only at the user's explicit request. Local dispatch uses zero AGY 3P generation quota.
 
 ## Mandatory Async Hygiene
 - `cygnus_dispatch` and `cygnus_resume` run asynchronously in the background and automatically wake you when finished.

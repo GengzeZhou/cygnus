@@ -358,17 +358,18 @@ code, pre { font-size: .94em; } pre { white-space: pre-wrap; overflow-wrap: anyw
 .board-tools { flex-wrap: wrap; }
 .studio-tools { min-height: 36px; padding-block: 4px; flex-wrap: wrap; border-block-end: 1px solid var(--line); justify-content: space-between; min-width: 0; }
 .studio-layout, .studio-stats { display: flex; gap: 6px; align-items: center; min-width: 0; }
-.studio-layout { flex: 1 1 auto; }
+.studio-layout { flex: 1 1 auto; flex-wrap: wrap; }
 .studio-layout > .group, .studio-stats { flex: none; }
 .swarm-select { max-width: 240px; flex: 1 1 132px; min-width: 120px; height: 28px; padding: 2px 6px;
   font-size: 11.5px; text-overflow: ellipsis; }
-.studio-stats .pill { border-radius: 99px; }
-.studio-stats .status { border-radius: 99px; }
+.studio-stats :is(.pill, .status), .swarm-jump { border-radius: 99px; }
+.swarm-empty-group { margin-block: 8px; }
+.swarm-jump .dot { background: var(--success); }
 .studio-stats .done { color: var(--success); }
 .toolbar .primary { flex-wrap: wrap; max-width: 100%; }
 .token-split { display: flex; width: 36px; height: 5px; border-radius: 5px; overflow: hidden; gap: 1px; background: var(--border); }
 .token-split span { background: var(--provider); }
-.pond-panel { padding: 0; margin-top: 0; overflow: hidden; }
+.pond-panel, .board-panel { padding: 0; margin-top: 0; overflow: hidden; }
 .pond-toolbar, .graph-controls, .replay-tools, .track-members { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .pond-toolbar { justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .graph-controls button, .replay-tools button { min-height: 22px; padding: 1px 6px; font-size: 11px; }
@@ -489,7 +490,6 @@ code, pre { font-size: .94em; } pre { white-space: pre-wrap; overflow-wrap: anyw
 .swarm-terminal .row { gap: 6px; overflow: hidden; color: var(--secondary); }
 .swarm-terminal .row:first-child { color: var(--text); }
 .swarm-terminal .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board-panel { padding: 0; margin-top: 0; overflow: hidden; }
 .board-panel > .section-head, .board-tools, .board-composer, .board-feed { padding: 10px; margin: 0; }
 .board-panel > .section-head, .board-tools { border-bottom: 1px solid var(--line); }
 .board-feed { display: grid; gap: 7px; max-height: 680px; overflow: auto; }
@@ -624,7 +624,7 @@ code, pre { font-size: .94em; } pre { white-space: pre-wrap; overflow-wrap: anyw
     <div><h2>Welcome to Cygnus — Connect Your Subscriptions</h2><p class="secondary">Sign in to dispatch work and track plan usage.</p></div>
     <button type="button" id="welcome-go" class="primary-btn">Set Up Accounts →</button></section>
   <div id="swarm" class="studio" hidden>
-    <p id="swarm-empty" class="empty">No Antigravity swarms found.</p>
+    <p id="swarm-empty" class="empty"></p>
     <div id="studio-tools" class="studio-tools" hidden></div>
     <section id="pond-panel" class="panel pond-panel" aria-label="Swarm graph" hidden>
       <header class="pond-toolbar">
@@ -889,6 +889,7 @@ function setSnapshot(data, {detailOnly = false} = {}) {
     swarms = data.swarms;
     if (selectedSwarm?.swarm_id !== data.selected_swarm?.swarm_id) resetReplay();
     selectedSwarm = data.selected_swarm || null;
+    for (const post of selectedSwarm?.board || []) for (const key of ["targets", "refs", "codex_refs"]) post[key] ||= [];
     if (!swarmPinned) swarmId = selectedSwarm?.swarm_id || "";
   }
   if (!receivedResult && !viewChosen) {
@@ -2208,7 +2209,7 @@ function renderDetail(task) {
     if (detail?.board_posts?.length) detailSection("session-board", [detail.board_posts], () => {
       const section = panel("Session Board");
       const posts = node("div", "board-posts");
-      const providers = new Map((selectedSwarm?.agents || []).map(agent => [agent.name, agent]));
+      const providers = agentIndex(selectedSwarm?.agents);
       for (const post of detail.board_posts) posts.append(boardCard(post, providers, {details: true}));
       section.append(posts);
       return section;
@@ -2233,7 +2234,7 @@ function providerBadge(agent, label = providerName(agent.provider)) {
   return node("span", "pill provider-badge " + providerClass(agent.provider), label);
 }
 function agentRole(agent) {
-  if (agent.kind === "codex") return "Codex Worktree";
+  if (agent.kind === "codex") return `${providerName(agent.provider)} ${agent.worktree_branch || agent.worktree_enabled ? "Worktree" : "Worker"}`;
   if (agent.is_system_helper) return cap(agent.name);
   return ["Coordinator", "Builder", "Verifier"][agent.lane];
 }
@@ -2246,7 +2247,7 @@ function agentTokens(agent) {
 }
 function linkedTask(id) {
   const agent = selectedSwarm?.agents.find(item => item.codex_task_id === id);
-  return agent && {...agent, task_id: id, task_title: agent.display_name,
+  return tasks.find(task => task.task_id === id) || agent && {...agent, task_id: id, task_title: agent.display_name,
     elapsed: agent.elapsed_seconds, receivedAt: performance.now()};
 }
 function openAgent(agent) {
@@ -2287,45 +2288,57 @@ function studioSection(id, deps, build) {
   const el = byId(id);
   const focus = el.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
   const {scrollTop, scrollLeft} = el;
-  el.replaceChildren(build());
+  el.replaceChildren(...[build()].flat());
   el.scrollTop = scrollTop;
   el.scrollLeft = scrollLeft;
   studioKeys.set(id, key);
   restoreFocus(el, focus);
 }
 
+// Posts name a worker by agent ID ("codex:<task_id>") or by name. IDs win.
+function agentIndex(agents = []) {
+  return new Map(["name", "agent_id"].flatMap(key => agents.map(agent => [agent[key], agent])));
+}
+const agentLabel = id => id.replace(/^codex:/, "");
+function allKnownSwarms(currentSwarm) {
+  // Both lists arrive ordered: active first, then most recent.
+  return [...new Map([...archivedSwarms, ...swarms, currentSwarm].filter(Boolean).map(item => [item.swarm_id, item])).values()];
+}
+const thisSession = item => item.swarm_id === activeConversationId;
+const swarmLabel = item => (item.active ? "● " : "") + item.title + (thisSession(item) ? " (this session)" : "");
+const otherSession = swarm => swarmPinned && hostCanMessage && !thisSession(swarm);
+
 function renderStudioBar(swarm, agents) {
   const tokens = new Map(providers.map(provider => [provider, 0]));
   for (const agent of agents) tokens.set(agent.provider, (tokens.get(agent.provider) || 0) + agentTokens(agent));
   const total = [...tokens.values()].reduce((sum, value) => sum + value, 0);
+  const allSwarms = allKnownSwarms(swarm);
   studioSection("studio-tools", [studioMode, swarm.swarm_id, swarm.active, swarm.swarm_done, swarm.board_count,
-    swarm.board_head, agents.length, [...tokens], swarms.map(item => [item.swarm_id, item.title]), swarmPinned], () => {
-    const root = document.createDocumentFragment();
-    const layout = node("div", "studio-layout");
-    layout.append(choiceGroup("Studio layout", [["split", "Overview"], ["wall", "Wall"], ["comms", "Board"]],
+    swarm.board_head, agents.length, [...tokens], swarmPinned, activeConversationId, swarm.swarm_kind,
+    allSwarms.map(item => [item.swarm_id, item.title, item.active])], () => {
+    const layout = el("div", "studio-layout", choiceGroup("Studio layout", [["split", "Overview"], ["wall", "Wall"], ["comms", "Board"]],
       studioMode, value => { studioMode = value; stopReplay(); renderStudio(); }));
-    if (swarms.length > 1) {
+    if (allSwarms.length > 1) {
       const picker = focusKey(node("select", "swarm-select"), "swarm-picker");
       picker.setAttribute("aria-label", "Choose swarm");
       picker.title = swarm.title;
-      for (const item of swarms) picker.add(new Option(item.title, item.swarm_id));
+      const groups = ["Past swarms", "Active sessions"].map(label => Object.assign(node("optgroup"), {label}));
+      for (const item of allSwarms) groups[+!!item.active].append(new Option(swarmLabel(item), item.swarm_id));
+      picker.append(...groups.reverse().filter(group => group.childElementCount));
       picker.value = swarm.swarm_id;
-      picker.addEventListener("change", () => activateSwarm(picker.value));
+      picker.addEventListener("change", () => activateSwarm(hostCanMessage && picker.value === activeConversationId ? "" : picker.value));
       layout.append(picker);
     }
-    if (swarmPinned && hostCanMessage) {
-      layout.append(focusKey(button("← Current session", () => activateSwarm("")), "unpin"));
+    if (otherSession(swarm)) {
+      layout.append(node("span", "pill info", "Other session"),
+        focusKey(button("← Current session", () => activateSwarm("")), "unpin"));
     }
-    const stats = node("div", "studio-stats");
-    const status = node("span", "status " + (swarm.active ? "running" : swarm.swarm_done ? "done" : ""),
+    const status = el("span", "status " + (swarm.active ? "running" : swarm.swarm_done ? "done" : ""),
+      swarm.active ? node("i", "dot running") : swarm.swarm_done && icon("check-small", 11),
       swarm.active ? "Active" : swarm.swarm_done ? "Done" : "Idle");
-    if (swarm.active) status.prepend(node("i", "dot running"));
-    else if (swarm.swarm_done) status.prepend(icon("check-small", 11));
-    const posts = node("span", "pill post-stat", "#" + number(swarm.board_count));
-    posts.append(node("span", "stat-unit", "posts"));
+    const posts = el("span", "pill post-stat", "#" + number(swarm.board_count), node("span", "stat-unit", "posts"));
     posts.title = swarm.board_count + " posts, latest #" + swarm.board_head;
-    const usage = node("span", "pill", compactNumber.format(total));
-    usage.append(node("span", "stat-unit", "tok"));
+    const usage = el("span", "pill", compactNumber.format(total), node("span", "stat-unit", "tok"));
     usage.title = number(total) + " tokens";
     const mix = node("span", "token-split");
     const labels = [];
@@ -2339,9 +2352,8 @@ function renderStudioBar(swarm, agents) {
     mix.setAttribute("role", "img");
     mix.setAttribute("aria-label", labels.join(", ") || "No token usage recorded");
     usage.append(mix);
-    stats.append(status, node("span", "pill", agents.length + " agents"), posts, usage);
-    root.append(layout, stats);
-    return root;
+    return [layout, el("div", "studio-stats", swarm.swarm_kind === "cygnus" && node("span", "pill", "Cygnus"),
+      status, node("span", "pill", agents.length + " agents"), posts, usage)];
   });
 }
 
@@ -2549,13 +2561,13 @@ function pondTracks(swarm, agents) {
       track.agents.push(agent);
     }
   } else {
-    const codex = agent => agent.kind === "codex" || (agent.lane === 1 && agent.provider === "codex");
-    const builders = workers.filter(a => !codex(a) && a.lane !== 2);
+    const build = workers.filter(a => a.lane !== 2), by = provider => build.filter(a => a.provider === provider);
+    const other = build.filter(a => a.provider !== "claude" && a.provider !== "codex");
     tracks = [
-      {id: "builders", title: builders.some(a => a.provider === "claude") ? "Claude" :
-        builders.some(a => a.provider === "gemini") ? "Gemini" : "Build", agents: builders},
-      {id: "worktrees", title: "Codex", agents: workers.filter(codex)},
-      {id: "verification", title: "Verify", agents: workers.filter(a => !codex(a) && a.lane === 2)},
+      {id: "claude", title: "Claude", agents: by("claude")},
+      {id: "worktrees", title: "Codex", agents: by("codex")},
+      {id: "builders", title: other.some(a => a.provider === "gemini") ? "Gemini" : "Build", agents: other},
+      {id: "verification", title: "Verify", agents: workers.filter(a => a.lane === 2)},
     ].filter(track => track.agents.length);
   }
   const working = agent => agent.alive || swanState(agent) === "working";
@@ -2692,7 +2704,7 @@ function renderReplay(post) {
   const key = post && JSON.stringify([selectedSwarm.swarm_id, post]);
   if (!caption.hidden && key !== replayCaptionKey) {
     replayCaptionKey = key;
-    caption.querySelector("summary").textContent = `#${post.seq} · @${post.agent} · ${post.preview || post.text}`;
+    caption.querySelector("summary").textContent = `#${post.seq} · @${agentLabel(post.agent)} · ${post.preview || post.text}`;
     caption.querySelector(".prose").replaceChildren(markdown(post.text));
   }
 }
@@ -3140,24 +3152,24 @@ function renderGraph() {
   strip.hidden = !selection || graphMode !== "pond";
   if (!strip.hidden) studioSection("track-members", [swarm.swarm_id, selectedTrack,
     trackAgents.map(agent => [agent.agent_id, agent.status_label])], () => {
-    const fragment = document.createDocumentFragment();
-    fragment.append(node("strong", "", selection.title));
+    const fragment = [node("strong", "", selection.title)];
     for (const agent of trackAgents) {
       const chip = focusKey(button("", () => openAgent(agent)), "member:" + agent.agent_id);
       chip.append(swanAvatar(agent, 1), agent.kind === "codex" ? agent.name : agent.handle);
-      fragment.append(chip);
+      fragment.push(chip);
     }
-    fragment.append(focusKey(button("Clear track", () => selectTrack(selectedTrack)), "clear-track"));
-    return fragment;
+    return [...fragment, focusKey(button("Clear track", () => selectTrack(selectedTrack)), "clear-track")];
   });
   const links = graphLinks(swarm, post);
+  const index = agentIndex(graphAgents), nodeId = name => index.get(name)?.agent_id || name;
+  const sender = post && nodeId(post.agent);
   if (post && replaySeq !== null) {
     const targets = post.targets.includes("all") ? graphAgents.filter(a => a.kind === "swarm").map(a => a.name) : post.targets;
-    for (const target of targets) {
-      if (target === post.agent || links.some(edge => edge.source === post.agent && edge.target === target && edge.current)) continue;
-      const known = links.find(edge => edge.source === post.agent && edge.target === target);
+    for (const target of targets.map(nodeId)) {
+      if (target === sender || links.some(edge => edge.source === sender && edge.target === target && edge.current)) continue;
+      const known = links.find(edge => edge.source === sender && edge.target === target);
       if (known) Object.assign(known, {current: true, seq: post.seq, count: known.count + 1});
-      else links.push({source: post.agent, target, current: true, seq: post.seq, count: 1});
+      else links.push({source: sender, target, current: true, seq: post.seq, count: 1});
     }
   }
   for (const capsule of viewport.querySelectorAll(".mention-node")) pressed(capsule, capsule.dataset.agent === boardAgent);
@@ -3175,7 +3187,7 @@ function renderGraph() {
   }
   stage.classList.toggle("pond", graphMode === "pond");
   if (graphMode === "pond") drawPond(stage, width, tracks, links);
-  else drawMentions(stage, width, graphAgents, links, post?.agent);
+  else drawMentions(stage, width, graphAgents, links, sender);
   restoreFocus(viewport, focus);
   snapSprites();
 }
@@ -3205,18 +3217,13 @@ function patchKeyed(container, items, keyFor, dataFor, build) {
 }
 
 function swarmCard(agent, head) {
-  const card = node("article", "swarm-card " + providerClass(agent.provider));
-  const title = node("div", "row");
   const inspect = focusKey(button("Inspect →", () => openAgent(agent), "swarm-inspect"), "card:" + agent.agent_id);
   inspect.setAttribute("aria-label", "Inspect " + agent.handle);
   inspect.setAttribute("aria-haspopup", "dialog");
-  title.classList.add("swarm-card-head");
-  const identity = node("div", "swarm-identity");
-  identity.append(node("h3", "", agent.kind === "codex" ? agent.display_name : agent.handle));
-  if (agent.kind === "codex") identity.append(node("small", "mono muted", agent.name));
-  title.append(swanAvatar(agent, 2), identity, inspect);
-  const badges = node("div", "chips");
-  badges.append(providerBadge(agent), node("span", "pill", agentRole(agent)), node("span", "pill", agent.status_label));
+  const identity = el("div", "swarm-identity", node("h3", "", agent.kind === "codex" ? agent.display_name : agent.handle),
+    agent.kind === "codex" && node("small", "mono muted", agent.name));
+  const title = el("div", "row swarm-card-head", swanAvatar(agent, 2), identity, inspect);
+  const badges = el("div", "chips", providerBadge(agent), node("span", "pill", agentRole(agent)), node("span", "pill", agent.status_label));
   const metadata = node("div", "swarm-meta");
   const workspace = agent.worktree_branch || agent.workspace || agent.workspace_mode;
   if (workspace) {
@@ -3227,8 +3234,8 @@ function swarmCard(agent, head) {
     metadata.append(path);
   }
   metadata.append(node("span", "", number(agentTokens(agent)) + " tok"));
-  const seconds = agent.total_duration_seconds ?? agent.elapsed_seconds;
-  const time = live(agent) ? clockFor(agent, agent.elapsed_seconds) : node("span", "", readableDuration(seconds));
+  const time = live(agent) ? clockFor(agent, agent.elapsed_seconds) :
+    node("span", "", readableDuration(agent.total_duration_seconds ?? agent.elapsed_seconds));
   time.title = "Active duration";
   metadata.append(time);
   if (agent.last_read_seq != null) metadata.append(node("span", "", "#" + agent.last_read_seq + "/#" + head));
@@ -3240,10 +3247,7 @@ function swarmCard(agent, head) {
     model.append(badge);
   }
   if (agent.effective_reasoning_effort) model.append(node("span", "pill", agent.effective_reasoning_effort));
-  if (agent.kind === "codex" && live(agent)) {
-    const task = tasks.find(task => task.task_id === agent.codex_task_id) || linkedTask(agent.codex_task_id);
-    model.append(cancelButton(task, true));
-  }
+  if (agent.kind === "codex" && live(agent)) model.append(cancelButton(linkedTask(agent.codex_task_id), true));
   const terminal = node("div", "swarm-terminal");
   const recent = [...(agent.recent_activities || [])].reverse();
   const latest = agent.latest_activity || recent[0];
@@ -3256,9 +3260,8 @@ function swarmCard(agent, head) {
     terminal.append(line);
   }
   if (!entries.length) terminal.append(node("span", "muted", "No activity recorded"));
-  card.append(title, badges, metadata, model);
-  if (agent.task_summary) card.append(node("p", "preview-text", agent.task_summary));
-  card.append(terminal);
+  const card = el("article", "swarm-card " + providerClass(agent.provider), title, badges, metadata, model,
+    agent.task_summary && node("p", "preview-text", agent.task_summary), terminal);
   card.addEventListener("click", event => { if (!event.target.closest("button")) openAgent(agent); });
   return card;
 }
@@ -3318,14 +3321,13 @@ function boardCard(post, providers, {details = false, replies = []} = {}) {
   }
   const row = node("div", "row");
   const sender = providers.get(post.agent) || {name: post.agent};
-  row.append(swanAvatar(sender, 1));
-  row.append(details ? node("code", "pill", "#" + post.seq) :
+  row.append(swanAvatar(sender, 1), details ? node("code", "pill", "#" + post.seq) :
     focusKey(button("#" + post.seq, () => jumpToPost(post.seq), "board-seq"), "seq:" + post.seq),
-    providerBadge(providers.get(post.agent) || {}, "@" + post.agent));
+    providerBadge(sender, "@" + agentLabel(post.agent)));
   if (post.targets.length) row.append(node("span", "muted", "→"));
   for (const target of post.targets) row.append(providerBadge(providers.get(target) || {},
-    target.startsWith("#") ? target : "@" + target));
-  const tags = {done: "[done]", review: "PASS", blocker: "Blocker", stall: "[stall]", brief: "Brief", handoff: "Handoff"};
+    target.startsWith("#") ? target : "@" + agentLabel(target)));
+  const tags = {done: "[done]", review: "PASS", stall: "[stall]"};
   const tone = {done: "completed", review: "completed", blocker: "failed"};
   row.append(node("span", "pill " + (tone[post.tag] || ""), tags[post.tag] || cap(post.tag)));
   if (post.channel && post.channel !== "main") row.append(node("span", "pill", "#" + post.channel));
@@ -3334,7 +3336,7 @@ function boardCard(post, providers, {details = false, replies = []} = {}) {
     time.title = post.time;
     row.append(time);
   }
-  const postFormatting = boardInline(post, providers.get(post.agent)?.workspace);
+  const postFormatting = boardInline(post, sender.workspace);
   article.append(row, markdown(post.text, details ? {file: postFormatting.file} : postFormatting));
   if (replies.length) {
     const thread = node("div", "row");
@@ -3363,7 +3365,7 @@ function jumpToPost(seq) {
   if (post.kind === "brief") byId("board-briefs").open = true;
   const target = byId("board-seq-" + seq);
   target?.focus({preventScroll: true});
-  target?.scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest"});
+  target?.scrollIntoView({behavior: reduceMotion.matches ? "auto" : "smooth", block: "nearest"});
   clearTimeout(highlightTimer);
   highlightTimer = setTimeout(() => {
     highlightedSeq = null;
@@ -3371,41 +3373,40 @@ function jumpToPost(seq) {
   }, 1500);
 }
 function boardMatches(post, agentId, agents) {
-  if (!agentId) return true;
-  const agent = agents.find(item => item.agent_id === agentId);
+  const agent = agentId && agents.find(item => item.agent_id === agentId);
   if (!agent) return true;
-  if (agent.kind === "codex") return post.codex_refs.includes(agent.codex_task_id);
-  return post.agent === agent.name || post.targets.includes(agent.name) || post.targets.includes("all");
+  const named = name => name === agent.agent_id || name === agent.name;
+  return named(post.agent) || post.targets.some(named) ||
+    (agent.kind === "codex" ? post.codex_refs.includes(agent.codex_task_id) : post.targets.includes("all"));
 }
 function renderBoard(swarm) {
   const focusAgent = swarm.agents.find(agent => agent.agent_id === boardAgent);
   studioSection("board-tools", [boardFilter, focusAgent?.agent_id, selectedTrack], () => {
-    const root = document.createDocumentFragment();
-    root.append(choiceGroup("Board filter", [["handoffs", "Handoffs"], ["all", "All"], ["done", "[done]"]],
-      boardFilter, next => { boardFilter = next; renderStudio(); }));
+    const root = [choiceGroup("Board filter", [["handoffs", "Handoffs"], ["all", "All"], ["done", "[done]"]],
+      boardFilter, next => { boardFilter = next; renderStudio(); })];
     if (focusAgent) {
-      root.append(node("span", "pill", focusAgent.handle),
+      root.push(node("span", "pill", focusAgent.handle),
         focusKey(button("Clear filter", () => { filterByAgent(focusAgent); byId("board-tools").querySelector("button")?.focus(); }), "clear-agent"),
         focusKey(button("Open Session", () => openAgent(focusAgent)), "open-agent"));
     }
-    if (selectedTrack) root.append(focusKey(button("Clear track", () => selectTrack(selectedTrack)), "clear-board-track"));
+    if (selectedTrack) root.push(focusKey(button("Clear track", () => selectTrack(selectedTrack)), "clear-board-track"));
     return root;
   });
   byId("board-head").textContent = "#" + swarm.board_head + (swarm.board_truncated ? " · Recent history" : "");
   const posts = swarm.board.filter(post => boardMatches(post, boardAgent, swarm.agents) &&
     (!trackAgents.length || trackAgents.some(agent => boardMatches(post, agent.agent_id, [agent]))) &&
-    (boardFilter !== "done" || post.tag === "done")).slice().reverse();
+    (boardFilter !== "done" || post.tag === "done")).reverse();
   const grouped = boardFilter === "handoffs";
   const briefs = grouped ? posts.filter(post => post.kind === "brief").reverse() : [];
   const visible = grouped ? posts.filter(post => post.kind !== "brief") : posts;
-  const providers = new Map(swarm.agents.map(agent => [agent.name, agent]));
+  const providers = agentIndex(swarm.agents);
   const replies = new Map();
   if (studioMode === "comms") for (const post of swarm.board) for (const ref of post.refs) {
     if (!replies.has(ref)) replies.set(ref, []);
     replies.get(ref).push(post.seq);
   }
-  const textKey = post => [post, providers.get(post.agent)?.workspace,
-    providers.get(post.agent)?.provider, providers.get(post.agent)?.status, post.targets.map(target => providers.get(target)?.provider),
+  const from = post => providers.get(post.agent) || {};
+  const textKey = post => [post, from(post).workspace, from(post).provider, from(post).status, post.targets.map(target => providers.get(target)?.provider),
     post.refs.map(seq => swarm.board.some(entry => entry.seq === seq)), replies.get(post.seq)];
   const build = post => boardCard(post, providers, {replies: replies.get(post.seq)});
   const feed = byId("board-feed");
@@ -3417,13 +3418,8 @@ function renderBoard(swarm) {
   const briefGroup = byId("board-briefs");
   briefGroup.hidden = briefs.length === 0;
   briefGroup.firstElementChild.textContent = briefs.length + (briefs.length === 1 ? " Startup Brief" : " Startup Briefs");
-  if (grouped) {
-    patchKeyed(byId("board-posts"), visible, post => post.seq, textKey, build);
-    patchKeyed(byId("brief-posts"), briefs, post => post.seq, textKey, build);
-  } else {
-    byId("brief-posts").replaceChildren();
-    patchKeyed(byId("board-posts"), visible, post => post.seq, textKey, build);
-  }
+  patchKeyed(byId("board-posts"), visible, post => post.seq, textKey, build);
+  patchKeyed(byId("brief-posts"), briefs, post => post.seq, textKey, build);
   if (anchor?.id) {
     const row = byId(anchor.id);
     if (row?.getClientRects().length) feed.scrollTop += row.getBoundingClientRect().top - offset;
@@ -3436,7 +3432,8 @@ function renderBoard(swarm) {
 
 function renderComposer(swarm) {
   const mount = byId("composer-mount");
-  if (!hostCanMessage && !preview) { mount.replaceChildren(); return; }
+  // ui/message only reaches this pane's own conversation.
+  if (!hostCanMessage && !preview || otherSession(swarm)) { mount.replaceChildren(); return; }
   if (mount.dataset.swarm !== swarm.swarm_id || !mount.firstElementChild) {
     mount.dataset.swarm = swarm.swarm_id;
     const form = node("form", "board-composer");
@@ -3477,15 +3474,13 @@ function renderComposer(swarm) {
     mount.replaceChildren(form);
   }
   const to = mount.querySelector("select");
-  const names = ["", "all", ...swarm.agents.filter(agent => agent.kind === "swarm").map(agent => agent.name)];
+  const cygnus = swarm.swarm_kind === "cygnus";
+  const names = ["", cygnus ? "coordinator" : "all",
+    ...swarm.agents.filter(agent => agent.kind === (cygnus ? "codex" : "swarm")).map(agent => agent.name)];
   const entries = JSON.stringify(names);
   if (to.dataset.entries !== entries) {
     const current = to.value;
-    to.replaceChildren(...names.map(name => {
-      const option = node("option", "", name ? "@" + name : "No mention");
-      option.value = name;
-      return option;
-    }));
+    to.replaceChildren(...names.map(name => new Option(name ? "@" + name : "No mention", name)));
     if (names.includes(current)) to.value = current;
     to.dataset.entries = entries;
   }
@@ -3499,21 +3494,32 @@ function renderStudio() {
       (studioMode === "wall" && id === "board-panel") || (studioMode === "comms" && id === "wall-panel");
   }
   if (!swarm) {
-    const past = hostCanMessage ? archivedSwarms : [];
-    studioSection("swarm-empty", [hostCanMessage, past.map(item => [item.swarm_id, item.title])], () => {
-      const root = document.createDocumentFragment();
-      root.append(hostCanMessage ? "No active swarm in this session. " : "No Antigravity swarms found.");
-      if (past.length) {
+    const available = hostCanMessage ? archivedSwarms : [];
+    const activeOthers = available.filter(item => item.active), pastDone = available.filter(item => !item.active);
+    studioSection("swarm-empty", [hostCanMessage, activeConversationId,
+      activeOthers.map(i => [i.swarm_id, i.title, i.active_worker_count]), pastDone.map(i => [i.swarm_id, i.title])], () => {
+      const root = [hostCanMessage ? "No active swarm in this session. " : "No swarms found yet."];
+      if (activeOthers.length) {
+        const group = el("span", "chips swarm-empty-group", "Running in other sessions:");
+        for (const item of activeOthers) {
+          const jump = focusKey(button("", () => activateSwarm(item.swarm_id), "swarm-jump"), "jump:" + item.swarm_id);
+          jump.append(node("i", "dot running"), " " + item.title + " →");
+          if (item.active_worker_count) jump.title = "Active workers: " + item.active_worker_count;
+          group.append(jump);
+        }
+        root.push(group);
+      }
+      if (pastDone.length) {
         const picker = focusKey(node("select", "swarm-select"), "past-swarms");
         picker.setAttribute("aria-label", "Inspect past swarm");
-        picker.add(new Option(`Past swarms (${past.length})`, ""));
-        for (const item of past) picker.add(new Option(item.title, item.swarm_id));
+        picker.add(new Option(`Past swarms (${pastDone.length})`, ""));
+        for (const item of pastDone) picker.add(new Option(swarmLabel(item), item.swarm_id));
         picker.addEventListener("change", () => {
           const id = picker.value;
           picker.value = "";
           activateSwarm(id);
         });
-        root.append(picker);
+        root.push(picker);
       }
       return root;
     });
@@ -3521,7 +3527,7 @@ function renderStudio() {
   }
   swarmView.className = "studio mode-" + studioMode;
   const hiddenCore = agent => (agent.is_system_helper && !agent.alive) || agent.is_replaced || agent.is_prior_epoch;
-  const agentIds = new Map(swarm.agents.map(agent => [agent.agent_id, agent]));
+  const agentIds = agentIndex(swarm.agents);
   const ordered = swarm.topology.nodes.map(node => agentIds.get(node.agent_id)).filter(Boolean);
   graphAgents = allMembers ? ordered : ordered.filter(agent => !hiddenCore(agent));
   if (boardAgent && !graphAgents.some(agent => agent.agent_id === boardAgent)) boardAgent = "";
@@ -3530,16 +3536,12 @@ function renderStudio() {
     allMembers, value => { allMembers = value; renderStudio(); });
   byId("wall-roster").hidden = studioMode !== "wall";
   if (studioMode === "wall") studioSection("wall-roster", [allMembers], roster);
-  studioSection("graph-controls", [graphMode, allMembers], () => {
-    const root = document.createDocumentFragment();
-    root.append(choiceGroup("Graph mode", [["pond", "Pond"], ["mentions", "Mentions"]],
-      graphMode, next => {
-        graphMode = next;
-        byId("pond-viewport").scrollTop = 0;
-        renderStudio();
-      }), roster());
-    return root;
-  });
+  studioSection("graph-controls", [graphMode, allMembers], () => [
+    choiceGroup("Graph mode", [["pond", "Pond"], ["mentions", "Mentions"]], graphMode, next => {
+      graphMode = next;
+      byId("pond-viewport").scrollTop = 0;
+      renderStudio();
+    }), roster()]);
   if (studioMode === "split") renderGraph();
   if (studioMode !== "comms") {
     const wallAgents = studioMode === "split" && graphMode === "pond" && trackAgents.length ? trackAgents : graphAgents;
@@ -3547,9 +3549,7 @@ function renderStudio() {
     patchKeyed(byId("swarm-wall"), wallAgents, agent => agent.agent_id, agent => [agent, swarm.board_head, agentTokens(agent)], a => swarmCard(a, swarm.board_head));
     for (const card of byId("swarm-wall").children) {
       card.classList.toggle("is-filtered", boardAgent === card.dataset.key);
-      const cancel = card.querySelector(".cancel");
-      if (cancel) cancel.update(tasks.find(task => task.task_id === agentIds.get(card.dataset.key).codex_task_id) ||
-        linkedTask(agentIds.get(card.dataset.key).codex_task_id));
+      card.querySelector(".cancel")?.update(linkedTask(agentIds.get(card.dataset.key).codex_task_id));
     }
   }
   if (studioMode !== "wall") renderBoard(swarm);
