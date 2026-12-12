@@ -22,7 +22,7 @@ Use the Cygnus server prefix exposed by Antigravity. With `call_mcp_tool`, pass 
 | Local Codex | `provider: "codex"`, `use_worktree: true` | General implementation or cross-review. Choose model and effort using the local Codex model list when setting overrides. |
 
 3. Give each worker a self-contained spec following `cygnus-orchestrator`. Define its file scope and verification commands. Instruct implementation workers to commit verified changes onto their managed `cygnus/<task_id>` branches before finishing.
-4. Share the task IDs, worktree branches, and assignments. To open Cygnus Studio for these local runs, call `cygnus_monitor(view="tasks")`. Then yield for automatic wakeup. Avoid polling while the workers run.
+4. Share the task IDs, worktree branches, and assignments. To open Cygnus Studio for these local runs, call `cygnus_monitor(view="swarm")`. The Swarm tab visualizes both local Claude Code and Codex worktree swarms, scoped to the current session, and native Antigravity swarms. Then yield for automatic wakeup. Avoid polling while the workers run.
 
 ## Review and integrate
 
