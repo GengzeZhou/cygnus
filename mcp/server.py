@@ -1374,8 +1374,9 @@ def round_command(meta, args, workdir, report_path, *, session_id=None, previous
 
 
 def handle_cygnus_dispatch(
-    req_id: Any, args: Dict[str, Any], progress_token: Any = None,
+    req_id: Any, args: Dict[str, Any], progress_token: Any = None, meta: Any = None,
 ) -> Tuple[Dict[str, Any], bool]:
+    cid, source = resolve_dispatch_coordinator(args, meta)
     fast_mode_override(args)
     permission_mode_override(args)
     workdir_raw = args.get("workdir")
@@ -1458,7 +1459,7 @@ def handle_cygnus_dispatch(
             "base_commit": base_commit,
         }
 
-    meta: Dict[str, Any] = {
+    meta = {
         **route,
         "task_id": task_id,
         "created_at": utc_now_iso(),
@@ -1472,6 +1473,8 @@ def handle_cygnus_dispatch(
         "worktree": worktree_info,
         "pid": None,
     }
+    if cid:
+        meta.update(coordinator_conversation_id=cid, coordinator_source=source)
     if title := nonempty_string(args.get("title")):
         meta["title"] = title
     cmd = round_command(meta, args, effective_workdir, task_dir / "report-r1.json", frontend_default=frontend_default)
@@ -1492,7 +1495,7 @@ def handle_cygnus_dispatch(
 
 
 def handle_cygnus_resume(
-    req_id: Any, args: Dict[str, Any], progress_token: Any = None,
+    req_id: Any, args: Dict[str, Any], progress_token: Any = None, meta: Any = None,
 ) -> Tuple[Dict[str, Any], bool]:
     task_id_raw = args.get("task_id")
     session_id = args.get("session_id")
@@ -1501,18 +1504,18 @@ def handle_cygnus_resume(
         raise ValueError("Provide either 'task_id', or both 'session_id' and 'workdir'")
     task_id = sanitize_task_id(str(task_id_raw) if task_id_raw else f"resume-{str(session_id)[:8]}")
     with claim_task(task_id):
-        payload = resume_local_round(req_id, args, task_id, progress_token)
+        payload = resume_local_round(req_id, args, task_id, progress_token, meta=meta)
     return payload, payload["status"] == "failed"
 
 
 def resume_local_round(
-    req_id: Any, args: Dict[str, Any], task_id: str, progress_token: Any,
+    req_id: Any, args: Dict[str, Any], task_id: str, progress_token: Any = None, meta: Any = None,
 ) -> Dict[str, Any]:
     fast_mode_override(args)
     permission_mode_override(args)
     session_id = args.get("session_id")
     task_dir = TASKS_ROOT / task_id
-    meta: Dict[str, Any]
+    cid, source = resolve_dispatch_coordinator(args, meta)
     previous = None
     loaded = read_json_safe(task_dir / "meta.json")
     inherited = claude_runner.recorded_runner(loaded) if loaded else None
@@ -1547,6 +1550,8 @@ def resume_local_round(
             "worktree": {"enabled": False, "repo_root": None, "path": None, "branch": None, "base_commit": None},
         }
 
+    if cid and (source == "explicit" or not meta.get("coordinator_conversation_id")):
+        meta.update(coordinator_conversation_id=cid, coordinator_source=source)
     if not effective_workdir.is_dir():
         raise ValueError(f"Working directory no longer exists: {effective_workdir}")
 
@@ -1723,6 +1728,11 @@ def last_round_finished_at(meta: Dict[str, Any], record: Optional[Dict[str, Any]
     return latest
 
 
+def task_project(meta):
+    workspace = meta.get("requested_workdir") or (meta.get("worktree") or {}).get("repo_root") or meta.get("effective_workdir")
+    return Path(workspace).name if workspace else meta.get("project")
+
+
 def build_task_summary(
     meta: Dict[str, Any], alive: bool, task_dir: Path, record: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
@@ -1750,11 +1760,11 @@ def build_task_summary(
     task_id = meta.get("task_id") or task_dir.name
     prompt = primary_prompt(task_dir)
     fallback = meta.get("task_summary") or totals.get("task_summary") or ""
-    workspace = meta.get("requested_workdir") or (meta.get("worktree") or {}).get("repo_root") or meta.get("effective_workdir")
     fields = (
         "round", "session_id", "worktree", "model", "reasoning_effort", *MODEL_RESULT_FIELDS, *SERVICE_TIER_FIELDS,
         *PERMISSION_FIELDS,
         "last_event", "event_count", "created_at", "round_started_at", "updated_at", "finished_at",
+        "coordinator_conversation_id", "coordinator_source",
         "usage", "exit_code", "error_summary",
     )
     runner = claude_runner.recorded_runner(meta)
@@ -1779,8 +1789,8 @@ def build_task_summary(
         "alive": alive,
         "workdir": meta.get("effective_workdir"),
         "requested_workdir": meta.get("requested_workdir"),
-        "project": Path(workspace).name if workspace else None,
-        "worktree_branch": (meta.get("worktree") or {}).get("branch"),
+        "project": task_project(meta),
+        "worktree_branch": (meta.get("worktree") or {}).get("branch") or meta.get("worktree_branch"),
         "current_activity": meta.get("current_activity") or meta.get("last_event"),
         "recent_activities": meta.get("recent_activities") or [],
         "elapsed_seconds": elapsed,
@@ -2088,6 +2098,23 @@ def list_task_metadata() -> List[Tuple[Path, Dict[str, Any], bool]]:
     return tasks
 
 
+def managed_task_summary(task_id, meta, alive):
+    """Project stored metadata without opening rollouts or rebuilding historical rounds."""
+    report = next((entry["report_summary"] for entry in reversed(meta.get("recent_activities") or [])
+                   if isinstance(entry, dict) and entry.get("report_summary")), None)
+    title = meta.get("title") or meta.get("task_title") or telemetry.extract_title(meta.get("task_summary") or "")
+    return {**meta, "task_id": task_id, "task_title": title, "alive": alive, "project": task_project(meta),
+            "provider": claude_runner.RUNNERS[claude_runner.recorded_runner(meta)],
+            "status": "interrupted" if meta.get("status") == "running" and not alive else meta.get("status"),
+            "report_summary": meta.get("report_summary") or report,
+            "worktree_branch": meta.get("worktree_branch") or (meta.get("worktree") or {}).get("branch")}
+
+
+def load_managed_task_summaries(tasks):
+    for path, meta, alive in tasks:
+        yield managed_task_summary(meta.get("task_id", path.name), meta, alive)
+
+
 def task_limit(args: Dict[str, Any]) -> int:
     limit = args.get("limit", 20)
     if type(limit) is not int or limit < 0:
@@ -2118,16 +2145,34 @@ def monitor_swarm(args, discovered, catalog, load_summary, feedback):
 def fit_swarm_budget(snapshot, content, *, include_detail):
     """Keep board history and graph data from crowding out session details."""
     swarm = snapshot["selected_swarm"]
+    # A pinned conversation can carry the entire archive twice. Keep active and
+    # recently updated entries first if the lists themselves exceed the budget.
+    reserve = (80_000 if include_detail else 0) + (min(wire_size(swarm), 80_000) if swarm else 0)
+    budget = 948_000 - wire_size(content)
+    base_size = wire_size({**snapshot, "selected_swarm": None})
+    while base_size + reserve > budget:
+        entries = max((snapshot.get(key, []) for key in ("archived_swarms", "swarms")), key=len)
+        if len(entries) <= 1:
+            break
+        keep = len(entries) - max(1, len(entries) // 4)
+        if swarm:
+            pinned = next((item for item in entries[keep:] if item["swarm_id"] == swarm["swarm_id"]), None)
+            if pinned:
+                entries[keep - 1] = pinned
+        del entries[keep:]
+        snapshot["swarms_truncated"] = True
+        base_size = wire_size({**snapshot, "selected_swarm": None})
     if swarm is None:
         return
-    available = min(300_000, 948_000 - wire_size({**snapshot, "selected_swarm": None}) - wire_size(content))
+    available = min(300_000, budget - base_size)
     if include_detail:
         available = max(0, available - 80_000)
     if wire_size(swarm) <= available:
         return
     swarm["board_truncated"] = True
     swarm["board"] = [{**post, "text": post["text"][:1200]} for post in swarm["board"]]
-    while swarm["board"] and wire_size(swarm) > available:
+    managed = swarm.get("swarm_kind") == "cygnus"
+    while len(swarm["board"]) > (25 if managed else 0) and wire_size(swarm) > available:
         swarm["board"] = swarm["board"][max(1, len(swarm["board"]) // 4):]
     if wire_size(swarm) <= available:
         return
@@ -2138,7 +2183,10 @@ def fit_swarm_budget(snapshot, content, *, include_detail):
         agent["recent_activities"] = agent["recent_activities"][-2:]
         if "dispatched_codex_ids" in agent:
             agent["dispatched_codex_ids"] = agent["dispatched_codex_ids"][-20:]
-    if wire_size(swarm) > available:
+    if managed:
+        # Drop old waves before live workers, regardless of alphabetical task ID order.
+        swarm["agents"].sort(key=lambda a: (a["lane"], a["is_prior_epoch"], not a["alive"]))
+    elif wire_size(swarm) > available:
         swarm["topology"]["edges"] = sorted(swarm["topology"]["edges"], key=lambda edge: edge["latest_seq"] or 0)[-160:]
     while swarm["agents"] and wire_size(swarm) > available:
         swarm["agents"] = swarm["agents"][:-(max(1, len(swarm["agents"]) // 4))]
@@ -2146,6 +2194,8 @@ def fit_swarm_budget(snapshot, content, *, include_detail):
         swarm["topology"]["nodes"] = [node for node in swarm["topology"]["nodes"] if node["agent_id"] in ids]
         swarm["topology"]["edges"] = [edge for edge in swarm["topology"]["edges"]
                                       if edge["source"] in ids and edge["target"] in ids]
+    while swarm["board"] and wire_size(swarm) > available:
+        swarm["board"].pop(0)
 
 
 def resolve_session_scope(args, meta, discovered=None):
@@ -2154,16 +2204,24 @@ def resolve_session_scope(args, meta, discovered=None):
     context = meta.get("com.google.antigravity/context")
     explicit = [cid for cid in (args.get("conversation_id"), meta.get("conversationId"),
                                 meta.get("com.google.antigravity/conversationId"),
+                                meta.get("com.google.antigravity/context.conversationId"),
                                 context.get("conversationId") if isinstance(context, dict) else None)
                 if isinstance(cid, str)]
     cid = next((cid for cid in explicit if swarm_bridge.valid_id(cid)), "" if "" in explicit else None)
     if cid is not None:
-        return {"mode": "conversation" if cid else "new_session", "conversation_id": cid, "authoritative": True}
+        return {"mode": "conversation" if cid else "new_session", "conversation_id": cid,
+                "authoritative": True, "source": "explicit"}
     if (bridge := COMPOSER_BRIDGE) is not None and (route := bridge.active_session()):
-        return route
+        return {**route, "source": "route"}
     # Disk only shows where the user last sent a message, not a new conversation still awaiting one.
     cid = swarm_bridge.resolve_active_conversation(swarm_bridge.brain_root(), STATE_ROOT, discovered)
-    return {"mode": "conversation", "conversation_id": cid or "", "authoritative": False}
+    return {"mode": "conversation", "conversation_id": cid or "", "authoritative": False, "source": "disk"}
+
+
+def resolve_dispatch_coordinator(args, meta):
+    scope = resolve_session_scope(args, meta)
+    cid = scope["conversation_id"]
+    return (cid, scope["source"]) if swarm_bridge.valid_id(cid) else (None, None)
 
 
 def scope_swarms(args, meta, discovered):
@@ -2187,23 +2245,26 @@ def scope_swarms(args, meta, discovered):
 
 
 def swarm_detail_snapshot(args, discovered, meta=None):
-    # Directory names are the persisted task IDs. Only open metadata for links
-    # in the selected swarm, leaving task analytics and rollout histories alone.
     scoped, session = scope_swarms(args, meta, discovered)
-    try:
-        catalog = {path.name: path for path in TASKS_ROOT.iterdir() if path.is_dir()} if scoped else {}
-    except OSError:
-        catalog = {}
+    swarm_id = args.get("swarm_id")
+    if not scoped or (swarm_id and not any(item[0]["swarm_id"] == swarm_id for item in scoped)):
+        catalog = {task["task_id"]: task for task in load_managed_task_summaries(list_task_metadata())}
+        discovered = swarm_bridge.discover_swarms(task_summaries=catalog.values())
+        scoped, session = scope_swarms(args, meta, discovered)
+        load_summary = catalog.get
+    else:
+        # Native detail only opens metadata for tasks referenced on this board.
+        try:
+            catalog = {path.name: path for path in TASKS_ROOT.iterdir() if path.is_dir()}
+        except OSError:
+            catalog = {}
 
-    def load_summary(task_id):
-        path = catalog[task_id]
-        meta = read_json_safe(path / "meta.json")
-        if not meta:
-            return None
-        alive = task_is_alive(meta, path)
-        return {**meta, "task_id": task_id, "alive": alive,
-                "status": "interrupted" if meta.get("status") == "running" and not alive else meta.get("status"),
-                "worktree_branch": (meta.get("worktree") or {}).get("branch")}
+        def load_summary(task_id):
+            path = catalog[task_id]
+            meta = read_json_safe(path / "meta.json")
+            if not meta:
+                return None
+            return managed_task_summary(task_id, meta, task_is_alive(meta, path))
 
     result = {"server_time": utc_now_iso(), "tasks": [], "selected_task": None,
               "accounts": get_accounts_snapshot(load_cached_quota()), **session,
@@ -2277,17 +2338,20 @@ def handle_cygnus_monitor(args: Dict[str, Any], meta: Any = None) -> Tuple[Dict[
     global QUOTA_BOOTSTRAP_ATTEMPTED
     limit = task_limit(args)
     selected_id = telemetry.validate_session_id(args["task_id"]) if "task_id" in args else None
-    discovered = swarm_bridge.discover_swarms()
     if "replay_seq" in args:
         seq = args["replay_seq"]
         if type(seq) is not int or seq < 1:
             raise ValueError("replay_seq must be a positive integer")
+        discovered = swarm_bridge.discover_swarms()
+        if not any(item[0]["swarm_id"] == args.get("swarm_id") for item in discovered):
+            discovered = swarm_bridge.discover_swarms(task_summaries=load_managed_task_summaries(list_task_metadata()))
         posts = swarm_bridge.replay_page(discovered, args.get("swarm_id"), seq, args.get("replay_before") is True)
         return {"replay_posts": posts, "accounts": get_accounts_snapshot(load_cached_quota())}, f"Swarm replay near post #{seq}"
     if limit == 0 and not selected_id and args.get("swarm_member") and args.get("include_detail"):
-        return swarm_detail_snapshot(args, discovered, meta)
-    scoped, session = scope_swarms(args, meta, discovered)
+        return swarm_detail_snapshot(args, swarm_bridge.discover_swarms(), meta)
     tasks = list_task_metadata()
+    discovered = swarm_bridge.discover_swarms(task_summaries=load_managed_task_summaries(tasks))
+    scoped, session = scope_swarms(args, meta, discovered)
     records = telemetry.load_or_build_records(STATE_ROOT)
     by_task_id = {record["task_id"]: record for record in records}
     feedback = telemetry.external_feedback(STATE_ROOT)
@@ -2297,7 +2361,9 @@ def handle_cygnus_monitor(args: Dict[str, Any], meta: Any = None) -> Tuple[Dict[
         if claude_runner.recorded_runner(entry) == "claude_code"
         and (session_id := nonempty_string(entry.get("session_id")))
     }
-    external = external_sessions.discover_sessions(discovered, feedback, managed_claude_sessions=managed_claude_sessions)
+    # Synthetic coordinators are still ordinary Antigravity sessions in Analytics.
+    native = [item for item in discovered if item[0].get("swarm_kind") != "cygnus"]
+    external = external_sessions.discover_sessions(native, feedback, managed_claude_sessions=managed_claude_sessions)
     built = {}
 
     def sort_key(task_id):
@@ -2547,6 +2613,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                     "description": "Absolute path to an existing Markdown specification file. Provide either spec or spec_file.",
                 },
                 "title": {"type": "string", "description": "Optional concise human-readable title for this task."},
+                "conversation_id": {"type": "string", "description": "Optional coordinator conversation ID."},
                 "task_id": {
                     "type": "string",
                     "description": "Optional short unique slug (e.g. 'feat-auth-jwt'). Auto-generated if omitted.",
@@ -2597,6 +2664,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                     "type": "string",
                     "description": "Task ID returned by an earlier cygnus_dispatch call (automatically resolves session_id and workdir).",
                 },
+                "conversation_id": {"type": "string", "description": "Optional coordinator conversation ID."},
                 "session_id": {
                     "type": "string",
                     "description": "Explicit session ID for the selected local CLI. Required when task_id is omitted.",
@@ -2777,9 +2845,9 @@ def dispatch_tool_call(req_id: Any, params: Dict[str, Any], progress_token: Any 
         structured = None
         content_text = None
         if tool_name == "cygnus_dispatch":
-            payload, is_err = handle_cygnus_dispatch(req_id, arguments, progress_token)
+            payload, is_err = handle_cygnus_dispatch(req_id, arguments, progress_token, meta=params.get("_meta"))
         elif tool_name == "cygnus_resume":
-            payload, is_err = handle_cygnus_resume(req_id, arguments, progress_token)
+            payload, is_err = handle_cygnus_resume(req_id, arguments, progress_token, meta=params.get("_meta"))
         elif tool_name == "cygnus_feedback":
             payload, is_err = handle_cygnus_feedback(arguments)
             if not is_err:

@@ -1322,6 +1322,57 @@ class ServerTests(ServerHarness):
         self.assertFalse(worktree.exists())
         self.assertEqual(self.call("cygnus_status", task_id="legacy")["task_id"], "legacy")
 
+    def test_concurrent_conversation_swarms_and_resume_ownership(self):
+        workdir = self.make_repo()
+        owners = {f"parallel-{cid}-{i}": cid for cid in ("session-a", "session-b") for i in (1, 2)}
+        pending = [self.send("tools/call", {
+            "name": "cygnus_dispatch", "_meta": {"com.google.antigravity/context": {"conversationId": cid}},
+            "arguments": {"task_id": slug, "workdir": str(workdir), "spec": slug, "use_worktree": True},
+        }) for slug, cid in owners.items()]
+        try:
+            self.await_files(*(self.sync / slug for slug in owners))
+            for cid in ("session-a", "session-b", "empty"):
+                snapshot, _ = self.monitor(surface="conversation", conversation_id=cid, limit=0)
+                archive = {item["swarm_id"]: item for item in snapshot["archived_swarms"]}
+                self.assertEqual(set(archive), set(owners.values()))
+                for item in archive.values():
+                    self.assertTrue(item["active"])
+                    self.assertEqual((item["swarm_kind"], item["worker_count"], item["active_worker_count"],
+                                      item["project"]), ("cygnus", 2, 2, workdir.name))
+                swarm = snapshot["selected_swarm"]
+                if cid == "empty":
+                    self.assertIsNone(swarm)
+                    self.assertEqual(snapshot["swarms"], [])
+                    continue
+                self.assertEqual(snapshot["swarms"], [archive[cid]])
+                self.assertEqual(swarm["swarm_id"], cid)
+                self.assertEqual(swarm["agents"][0]["status_label"], "Coordinating")
+                workers = swarm["agents"][1:]
+                self.assertEqual({a["codex_task_id"] for a in workers}, {k for k, v in owners.items() if v == cid})
+                self.assertTrue(all(a["worktree_enabled"] and a["alive"] for a in workers))
+            pinned, _ = self.monitor(surface="conversation", conversation_id="session-a", swarm_id="session-b")
+            self.assertEqual(pinned["selected_swarm"]["swarm_id"], "session-b")
+            self.assertEqual(pinned["active_conversation_id"], "session-a")
+        finally:
+            (self.sync / "release").touch()
+            for request in pending:
+                self.tool_result(request)
+
+        task_id = "parallel-session-a-1"
+        path = self.state / "tasks" / task_id / "meta.json"
+        self.assertEqual(read_json(path)["coordinator_conversation_id"], "session-a")
+        (self.state / "active_conversation.json").write_text(json.dumps({
+            "conversation_id": "session-b", "updated_at": "2026-12-06T10:00:00Z"}), encoding="utf-8")
+        self.call("cygnus_resume", task_id=task_id, feedback="check again")
+        self.assertEqual(read_json(path)["coordinator_conversation_id"], "session-a")
+        self.tool_result(self.send("tools/call", {
+            "name": "cygnus_resume", "_meta": {"conversationId": "session-b"},
+            "arguments": {"task_id": task_id, "feedback": "take over"},
+        }))
+        for task in (read_json(path), self.call("cygnus_status", task_id=task_id)):
+            self.assertEqual((task["coordinator_conversation_id"], task["coordinator_source"]),
+                             ("session-b", "explicit"))
+
     def test_parallel_dispatches_share_stdio_and_keep_worktrees_separate(self):
         workdir = self.make_repo()
         pending = {
@@ -1583,6 +1634,18 @@ class SessionScopeTests(unittest.TestCase):
             # A hub page that is not showing a conversation leaves the decision to the disk fallback.
             bridge.active_session.return_value = None
             self.assertEqual(self.scoped(), ([], None, self.NEW))
+
+    def test_dispatch_coordinator_sources(self):
+        resolve = self.server.resolve_dispatch_coordinator
+        self.assertEqual(resolve({}, None), (self.OLD, "disk"))
+        bridge = mock.Mock()
+        bridge.active_session.return_value = {"mode": "conversation", "conversation_id": self.NEW,
+                                              "authoritative": True}
+        with mock.patch.object(self.server, "COMPOSER_BRIDGE", bridge):
+            self.assertEqual(resolve({}, None), (self.NEW, "route"))
+            self.assertEqual(resolve({"conversation_id": self.OLD}, None), (self.OLD, "explicit"))
+            self.assertEqual(resolve({}, {"com.google.antigravity/conversationId": self.OLD}), (self.OLD, "explicit"))
+            self.assertEqual(resolve({"conversation_id": ""}, None), (None, None))
 
     def test_tool_call_forwards_request_metadata_and_schema_lists_the_scope(self):
         properties = next(tool for tool in self.server.TOOL_DEFINITIONS

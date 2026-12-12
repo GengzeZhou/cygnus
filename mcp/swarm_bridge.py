@@ -1,4 +1,4 @@
-"""Read-only projection of Antigravity's native swarm files for Cygnus."""
+"""Read-only projection of native Antigravity boards and Cygnus dispatches."""
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
@@ -155,13 +155,13 @@ def is_coordinator(name, member):
     return name == "coordinator" or member.get("role") == "coordinator"
 
 
-def discover_swarms(root=None):
+def discover_swarms(root=None, *, task_summaries=None):
     root = brain_root() if root is None else Path(root)
     swarms = []
     try:
         directories = list(root.glob("*/.system_generated/swarm"))
     except OSError:
-        return swarms
+        directories = []
     for directory in directories:
         try:
             is_dir = directory.is_dir()
@@ -201,10 +201,15 @@ def discover_swarms(root=None):
         last_post = next((post["time"] for post in reversed(posts) if timestamp(post["time"]) is not None), None)
         last_activity = timestamp(last_post) or (version[2] / 1e9 if version else None) or timestamp(meta.get("created_at")) or 0
         title = compact(data.get("title") or meta.get("title"), 240) or swarm_id
-        summary = {"swarm_id": swarm_id, "title": title, "active": active, "swarm_done": finished,
+        summary = {"swarm_id": swarm_id, "swarm_kind": "native", "title": title,
+                   "active": active, "swarm_done": finished,
                    "created_at": string(meta.get("created_at")) or None, "last_activity": last_post or (
                        datetime.fromtimestamp(last_activity).astimezone().isoformat() if last_activity else None)}
         swarms.append((summary, directory, members, posts, last_activity))
+    if task_summaries is not None:
+        tasks = {task["task_id"]: task for task in task_summaries if string(task.get("task_id"))}
+        if tasks:
+            swarms.extend(managed_swarms(root, swarms, tasks))
     swarms.sort(key=lambda item: (item[0]["active"], item[-1], item[0]["swarm_id"]), reverse=True)
     return swarms
 
@@ -467,6 +472,182 @@ def parse_transcript(path, version, workspace=""):
             "messages_truncated": bounded or item_count > len(events)}
 
 
+@lru_cache(maxsize=2048)
+def dispatch_context(path, version):
+    # Keep the ownership index warm even when the full transcript cache rolls over.
+    data = parse_transcript(path, version)
+    return {"dispatched_codex_ids": data["dispatched_codex_ids"], "created_at": data["created_at"],
+            "updated_at": data["updated_at"], "model": data["model"], "prompt": compact(data["prompt"], 100)}
+
+
+def board_task_ids(post, task_ids):
+    # Board status markers are not references to tasks named "done" or "stall".
+    text = re.sub(r"\[(?:done|stall)\]", " ", post["text"], flags=re.I)
+    tokens = set(TASK_TOKEN.findall(MANAGED_BRANCH.sub(" ", text)))
+    tokens.update(MANAGED_BRANCH.findall(post["text"]))
+    if post["agent"].startswith("codex:"):
+        tokens.add(post["agent"][6:])
+    return task_ids & tokens
+
+
+def transcript_owner(candidates, created):
+    # A fork inherits earlier dispatches but typically continues beyond the original's last turn.
+    eligible = [item for item in candidates if created is None or item[0] >= created - 60]
+    return (min(eligible) if eligible else max(candidates))[1]
+
+
+def managed_swarms(root, native, tasks):
+    native_cids, children, native_tasks = set(), set(), set()
+    for summary, _, members, posts, _ in native:
+        native_cids.add(summary["swarm_id"])
+        for name, member in members.items():
+            cid = member.get("conversation_id")
+            if valid_id(cid):
+                native_cids.add(cid)
+                if not is_coordinator(name, member):
+                    children.add(cid)
+        for post in posts:
+            native_tasks.update(board_task_ids(post, tasks.keys()))
+
+    contexts, mentions = {}, defaultdict(list)
+    try:
+        children.update(path.stem for path in root.glob("*/.system_generated/subagents/*.json"))
+        for path in root.glob("*/.system_generated/logs/transcript.jsonl"):
+            cid = path.parents[2].name
+            if not valid_id(cid):
+                continue
+            if cid in native_cids:
+                native_tasks.update(dispatch_context(path, signature(path))["dispatched_codex_ids"])
+                continue
+            if cid in children:
+                continue
+            context = contexts[cid] = dispatch_context(path, signature(path))
+            updated = timestamp(context["updated_at"]) or 0
+            for task_id in context["dispatched_codex_ids"]:
+                if task_id in tasks:
+                    mentions[task_id].append((updated, cid))
+    except OSError:
+        pass
+
+    owners = defaultdict(list)
+    for task_id, task in tasks.items():
+        if task_id in native_tasks:
+            continue
+        cid = task.get("coordinator_conversation_id")
+        recorded = valid_id(cid) and cid not in native_cids
+        if recorded and task.get("coordinator_source") in ("explicit", "route"):
+            owner = cid
+        elif mentions[task_id]:
+            owner = transcript_owner(mentions[task_id], timestamp(task.get("created_at")))
+        elif recorded and cid not in children:
+            owner = cid
+        else:
+            continue
+        owners[owner].append(task)
+    for cid, owned in owners.items():
+        yield managed_swarm(root, cid, contexts.get(cid, {}), owned)
+
+
+def task_end(task):
+    return timestamp(task.get("finished_at") or task.get("updated_at") or task.get("created_at"))
+
+
+def current_wave(tasks):
+    """Partition chronologically ordered tasks, keeping all live workers in the current epoch."""
+    waves = [[]]
+    wave_max_end = None
+    for task in tasks:
+        start, end = timestamp(task.get("created_at")), task_end(task)
+        if (wave_max_end is not None and start is not None and start > wave_max_end + 600
+                and not task.get("alive") and not waves[-1][-1].get("alive")):
+            waves.append([])
+            wave_max_end = None
+        waves[-1].append(task)
+        if end is not None and (wave_max_end is None or end > wave_max_end):
+            wave_max_end = end
+
+    live = [task for task in tasks if task.get("alive")]
+    if not live:
+        return waves[-1]
+    first = min((ts for task in live if (ts := timestamp(task.get("created_at"))) is not None), default=None)
+
+    def repo(task):
+        return task.get("repo_root") or as_object(task.get("worktree")).get("repo_root")
+
+    projects = {task.get("project") for task in live}
+    roots = {repo(task) for task in live}
+
+    def concurrent(task):
+        end = task_end(task)
+        if task.get("alive") or first is None or end is None or end >= first:
+            return True
+        if end < first - 120:
+            return False
+        if len(roots) == 1 and repo(live[0]) and repo(task):
+            return repo(task) in roots
+        return not (len(projects) == 1 and live[0].get("project") and task.get("project")
+                    and task["project"] not in projects)
+
+    return [task for wave in waves if any(t.get("alive") for t in wave) for task in wave if concurrent(task)]
+
+
+def managed_posts(tasks):
+    posts = []
+    for task in tasks:
+        task_id = task["task_id"]
+        title = compact(task.get("task_title"), 240) or task_id
+        prompt = compact(task.get("prompt_preview") or task.get("task_summary"), 380)
+        text = f"@{task_id} {title}"
+        if prompt and prompt != title:
+            text += "\n" + prompt
+        posts.append({"agent": "coordinator", "kind": "brief", "channel": "main",
+                      "time": task.get("created_at"), "text": text})
+        settled = task
+        if task.get("status") not in ("completed", "failed", "cancelled", "interrupted") and not task.get("finished_at"):
+            # During resume the previous round is settled even though the worker is live again.
+            settled = next((entry for entry in reversed(task.get("rounds") or [])
+                            if as_object(entry).get("finished_at")), None)
+            if not settled:
+                continue
+        status = settled.get("status")
+        summary = compact(settled.get("report_summary") or settled.get("current_activity"), 600) or title
+        marker = "[done]" if status == "completed" else f"Blocker ({status})"
+        posts.append({"agent": "codex:" + task_id, "kind": "post", "channel": "main",
+                      "time": settled.get("finished_at") or settled.get("updated_at"),
+                      "text": f"@coordinator {marker} {task_id}: {summary}"})
+    posts.sort(key=lambda post: (timestamp(post["time"]) or 0, post["kind"] != "brief", post["text"]))
+    for seq, post in enumerate(posts, 1):
+        post["seq"] = seq
+    return posts
+
+
+def managed_swarm(root, cid, context, tasks):
+    tasks.sort(key=lambda task: (timestamp(task.get("created_at")) or 0, task["task_id"]))
+    current = current_wave(tasks)
+    projects = Counter(task["project"] for task in current if task.get("project"))
+    project = projects.most_common(1)[0][0] if projects else ""
+    count = len(current)
+    title = compact(context.get("prompt") or current[0].get("prompt_preview"), 100) or cid
+    if project and projects[project] == count:
+        label = compact(current[0].get("task_title"), 80) if count == 1 else ""
+        if not label or label == current[0]["task_id"]:
+            label = f"{count} worker" if count == 1 else f"{count} workers"
+        title = f"{project} · {label}"
+    active = sum(bool(task.get("alive")) for task in tasks)
+    created = next((task["created_at"] for task in current + tasks if timestamp(task.get("created_at")) is not None), None)
+    last_ts, last = max(((ts, task[key]) for task in tasks for key in ("updated_at", "finished_at", "created_at")
+                         if (ts := timestamp(task.get(key))) is not None), default=(0, None))
+    summary = {"swarm_id": cid, "swarm_kind": "cygnus", "title": title, "active": bool(active),
+               "swarm_done": not active, "worker_count": count, "active_worker_count": active,
+               "project": project, "created_at": created, "last_activity": last}
+    # Keep private ownership data on the member, out of archived_swarms and the wire summaries.
+    owned = {task["task_id"] for task in tasks}
+    members = {"coordinator": {"conversation_id": cid, "role": "coordinator", "model": context.get("model"),
+                               "created_at": context.get("created_at"), "task_ids": owned,
+                               "prior_epoch_ids": owned.difference(task["task_id"] for task in current)}}
+    return summary, root / cid / ".system_generated" / "swarm", members, managed_posts(tasks), last_ts
+
+
 def enrich_board(posts, members, task_ids):
     enriched = []
     for post in posts:
@@ -479,14 +660,10 @@ def enrich_board(posts, members, task_ids):
                    "pass", "verification report", "pre-review")) else "handoff")
         mention_source = (LEADING_MENTIONS.match(unquoted)[1] if LEADING_MENTIONS.match(unquoted) else "") if kind == "brief" else unquoted
         targets = list(dict.fromkeys(target for target in MENTION.findall(mention_source) if (
-            target in members or target == "all" or target.startswith("#")
+            target in members or target in task_ids or target == "all" or target.startswith("#")
         )))
         refs = sorted({int(ref) for ref in BOARD_REF.findall(text) if 1 <= int(ref) < seq})
-        codex_refs = []
-        if task_ids:
-            tokens = set(TASK_TOKEN.findall(MANAGED_BRANCH.sub(" ", text)))
-            tokens.update(MANAGED_BRANCH.findall(text))
-            codex_refs = sorted(task_ids & tokens)
+        codex_refs = sorted(board_task_ids(post, task_ids)) if task_ids else []
         preview = re.sub(r"^(?:\s|@[#\w.-]+(?:[:,])?|\[done\]|\*\*)+", "", text, flags=re.I)
         enriched.append({**post, "kind": kind, "channel": string(post["channel"]) or "main", "tag": tag,
                          "targets": targets, "refs": refs, "codex_refs": codex_refs,
@@ -567,12 +744,14 @@ def codex_agent(task, rank):
     status = task.get("status") or "unknown"
     latest = as_object(task.get("latest_activity"))
     recent = task.get("recent_activities") or []
+    worktree = bool(as_object(task.get("worktree")).get("enabled") or task.get("worktree_branch"))
     return {"agent_id": "codex:" + task_id, "name": task_id, "display_name": compact(task.get("task_title"), 240) or task_id,
             "handle": task_id, "kind": "codex", **model, "role": "codex-worker", "codex_task_id": task_id,
             "lane": 1, "rank": rank, "round": task.get("round"), "status": status, "status_label": status.capitalize(),
             "alive": bool(task.get("alive")), "effective_reasoning_effort": effort,
             "worktree_branch": task.get("worktree_branch") or as_object(task.get("worktree")).get("branch"),
-            "worktree_active": bool(task.get("alive") and (as_object(task.get("worktree")).get("enabled") or task.get("worktree_branch"))),
+            "worktree_enabled": worktree, "worktree_active": bool(task.get("alive") and worktree),
+            "project": task.get("project") or "",
             "total_usage": task.get("total_usage") or task.get("usage"), "elapsed_seconds": task.get("elapsed_seconds"),
             "total_duration_seconds": task.get("total_duration_seconds"),
             "task_summary": compact(task.get("prompt_preview") or task.get("task_summary"), 380),
@@ -606,11 +785,10 @@ def build_topology(agents, posts, dispatched):
                         unread=edge["unread"] or post["seq"] > by_id[target].get("last_read_seq", post["seq"]))
 
     coordinator = next((agent["agent_id"] for agent in ordered if agent["lane"] == 0), None)
-    for agent in ordered:
-        if agent["kind"] == "codex":
-            task_id = agent["codex_task_id"]
-            link(dispatched.get(task_id, coordinator), agent["agent_id"])
     for post in posts:
+        if post["kind"] == "brief" and post["agent"] == "coordinator":
+            for task_id in post["codex_refs"]:
+                link("coordinator", "codex:" + task_id, post)
         targets = set(post["targets"])
         if "all" in targets:
             targets.update(agent["agent_id"] for agent in agents if agent["kind"] != "codex")
@@ -618,6 +796,11 @@ def build_topology(agents, posts, dispatched):
             link(post["agent"], target, post)
             for task_id in post["codex_refs"]:
                 link("codex:" + task_id, target, post)
+    for agent in ordered:
+        if agent["kind"] == "codex":
+            source = dispatched.get(agent["codex_task_id"], coordinator)
+            if (source, agent["agent_id"]) not in edges:
+                link(source, agent["agent_id"])
     return {"nodes": nodes, "edges": list(edges.values())}
 
 
@@ -652,26 +835,33 @@ def replay_page(discovered, swarm_id, seq, before=False):
     swarm = next((item for item in discovered if item[0]["swarm_id"] == swarm_id), None)
     if not swarm:
         return []
-    _, _, members, posts, _ = swarm
+    summary, _, members, posts, _ = swarm
     seqs = [post["seq"] for post in posts]
     index = bisect_right(seqs, seq) - 1 if before else bisect_left(seqs, seq)
     index = max(0, min(len(posts) - 1, index))
     window = [{**post, "text": post["text"][:2000]} for post in posts[max(0, index - 12):index + 13]]
-    return enrich_board(window, members, set())
+    task_ids = members["coordinator"]["task_ids"] if summary.get("swarm_kind") == "cygnus" else set()
+    return enrich_board(window, members, task_ids)
 
 
 def build_swarm_snapshot(task_summaries=(), *, swarm_id=None, swarm_member=None, include_detail=False,
                          root=None, discovered=None, task_loader=None):
     """Build one roster, resolving only the Codex tasks referenced by that swarm."""
     root = brain_root() if root is None else Path(root)
-    swarms = discover_swarms(root) if discovered is None else discovered
+    catalog = {task["task_id"]: task for task in task_summaries if isinstance(task.get("task_id"), str)}
+    swarms = discover_swarms(root, task_summaries=catalog.values()) if discovered is None else discovered
     output = {"swarms": [item[0] for item in swarms], "selected_swarm": None, "swarm_member_detail": None}
     if not swarms:
         return output
     summary, directory, members, raw_posts, _ = next(
         (item for item in swarms if item[0]["swarm_id"] == swarm_id), swarms[0])
+    managed = summary.get("swarm_kind") == "cygnus"
+    task_ids = members["coordinator"]["task_ids"] if managed else catalog.keys()
     plan_path = directory / "plan.json"
     plan_data = read_versioned_object(plan_path, signature(plan_path))
+    if managed and not plan_data:
+        line = f'{summary["worker_count"]} Cygnus workers in {summary["project"]}' if summary["project"] else ""
+        plan_data = {"goal": {"title": summary["title"], "line": line}}
     goal = as_object(plan_data.get("goal"))
     assignments = as_object(plan_data.get("tasks"))
     threads = plan_data.get("threads")
@@ -682,8 +872,7 @@ def build_swarm_snapshot(task_summaries=(), *, swarm_id=None, swarm_member=None,
                          "goal": compact(thread.get("goal"), 380), "tasks": [
                              name for name in thread["tasks"] if isinstance(name, str)
                          ] if isinstance(thread.get("tasks"), list) else []} for thread in threads[:40] if thread]}
-    catalog = {task["task_id"]: task for task in task_summaries if isinstance(task.get("task_id"), str)}
-    posts = enrich_board(raw_posts, members, catalog.keys())
+    posts = enrich_board(raw_posts, members, task_ids)
     worker_names = {name for name, member in members.items() if not is_coordinator(name, member)
                     and name not in HELPERS and string(member.get("role")) not in HELPERS}
     epoch_start_post = pending_start = None
@@ -729,9 +918,14 @@ def build_swarm_snapshot(task_summaries=(), *, swarm_id=None, swarm_member=None,
     for rank, name in enumerate(ordered):
         member = members[name]
         cid = member.get("conversation_id")
-        workspace = member_workspace(directory, cid)
         path = root / cid / ".system_generated" / "logs" / "transcript.jsonl" if valid_id(cid) else directory
-        transcript = parse_transcript(path, signature(path) if valid_id(cid) else (), workspace)
+        if managed:
+            transcript = parse_transcript(path, signature(path))
+            workspace = transcript["file_workspace"]
+            transcript = {**transcript, "dispatched_codex_ids": sorted(task_ids)}
+        else:
+            workspace = member_workspace(directory, cid)
+            transcript = parse_transcript(path, signature(path) if valid_id(cid) else (), workspace)
         if (started := timestamp(member.get("created_at")) or timestamp(transcript["created_at"])) is not None:
             created[name] = started
         for task_id in transcript["dispatched_codex_ids"]:
@@ -739,6 +933,8 @@ def build_swarm_snapshot(task_summaries=(), *, swarm_id=None, swarm_member=None,
         assignment = assignments.get(name) or briefs.get(name) or briefs.get("all")
         agent = member_agent(name, member, transcript, workspace, assignment, own_posts[name],
                              name in finished, summary["swarm_done"], rank)
+        if managed and (transcript["working"] or summary["active"]):
+            agent.update(status="working", status_label="Coordinating", alive=True)
         agent["is_prior_epoch"] = (epoch_start_seq > 1 and name in worker_names
                                    and name not in epoch_members and not agent["alive"])
         agents.append(agent)
@@ -746,10 +942,15 @@ def build_swarm_snapshot(task_summaries=(), *, swarm_id=None, swarm_member=None,
             output["swarm_member_detail"] = build_swarm_member_detail(agent, transcript, posts)
     epoch_start_ts = post_time(epoch_start_post, epoch_brief)
     first_swarm_brief_ts = post_time(first_brief, first_brief)
-    for task_id in sorted((dispatched.keys() | board_refs) & catalog.keys()):
+    linked = task_ids if managed else dispatched.keys() | board_refs
+    for task_id in sorted(linked & catalog.keys()):
         task = task_loader(task_id) if task_loader else catalog[task_id]
         if task:
             agent = codex_agent(task, len(agents))
+            if managed:
+                agent["is_prior_epoch"] = task_id in members["coordinator"]["prior_epoch_ids"]
+                agents.append(agent)
+                continue
             finished_ts = next((time for key in ("finished_at", "updated_at", "created_at")
                                 if (time := timestamp(task.get(key))) is not None), None)
             standalone = task_id not in board_refs

@@ -116,6 +116,140 @@ class SwarmBridgeTest(unittest.TestCase):
     def snapshot(self, **kwargs):
         return bridge.build_swarm_snapshot([self.task], root=self.brain, **kwargs)
 
+    def test_fork_ownership_native_exclusion_and_unflushed_dispatches(self):
+        self.write(self.swarm.parent / "subagents" / "child.json", {})
+        for cid, time in (("original", "10:00:00"), ("fork", "11:00:00"), ("child", "09:59:30")):
+            ids = ["old", "new", "late", "override", "demo-expr-eval", "plugin-resume"]
+            if cid == "child":
+                ids.append("child-only")
+            self.journal(self.transcript(cid), [
+                self.step(0, "PLANNER_RESPONSE", time, tool_calls=[
+                    self.call("cygnus_dispatch", task_id=task_id) for task_id in ids]),
+                self.step(1, "PLANNER_RESPONSE", time, content="Settled"),
+            ])
+        tasks = [
+            {"task_id": "old", "created_at": "2026-12-04T10:01:00Z", "coordinator_conversation_id": "fork",
+             "coordinator_source": "disk"},
+            {"task_id": "new", "created_at": "2026-12-04T10:01:01Z"},
+            {"task_id": "late", "created_at": "2026-12-04T11:30:00Z"},
+            {"task_id": "override", "coordinator_conversation_id": "fork", "coordinator_source": "route"},
+            {"task_id": "fresh", "coordinator_conversation_id": "fresh-cid", "coordinator_source": "disk"},
+            {"task_id": "child-only", "coordinator_conversation_id": "child", "coordinator_source": "disk"},
+            {"task_id": "native", "coordinator_conversation_id": "stats-cid", "coordinator_source": "explicit"},
+            {"task_id": "plugin-resume"}, self.task,
+        ]
+        self.assertEqual([item[0]["swarm_kind"] for item in bridge.discover_swarms(self.brain)], ["native"])
+        discovered = bridge.discover_swarms(self.brain, task_summaries=iter(tasks))
+        expected = {"original": ["old"], "fork": ["late", "new", "override"], "fresh-cid": ["fresh"]}
+        self.assertEqual({s["swarm_id"] for s, _, _, _, _ in discovered}, {"hybrid", *expected})
+        for cid, ids in expected.items():
+            snapshot = bridge.build_swarm_snapshot(tasks, root=self.brain, discovered=discovered, swarm_id=cid)
+            swarm = snapshot["selected_swarm"]
+            self.assertEqual(swarm["swarm_kind"], "cygnus")
+            self.assertEqual(swarm["agents"][0]["dispatched_codex_ids"], ids)
+            self.assertEqual([a["codex_task_id"] for a in swarm["agents"][1:]], ids)
+            self.assertEqual(swarm["agents"][0]["status_label"], "Completed")
+            self.assertTrue(swarm["swarm_done"])
+            self.assertEqual(sorted(ref for p in swarm["board"] for ref in p["codex_refs"]), ids)
+            json.dumps(snapshot)
+
+    def test_managed_epochs_posts_and_topology(self):
+        def task(name, start, end=None, project="studio", **extra):
+            return {"task_id": name, "project": project, "coordinator_conversation_id": "studio-cid",
+                    "created_at": "2026-12-04T" + start + "Z", "alive": end is None,
+                    "finished_at": "2026-12-04T" + end + "Z" if end else None,
+                    "status": "completed" if end else "running", **extra}
+
+        tasks = [
+            task("old-wave", "09:00:00", "09:30:00"),
+            task("nearby", "10:00:00", "10:01:59"),
+            task("other", "10:01:00", "10:03:30", project="other"),
+            task("done", "10:01:30", "10:02:00", report_summary="Green"),
+            task("claude-ui", "10:04:00", provider="claude", task_title="UI work", prompt_preview="Build a tab",
+                 worktree={"enabled": True, "branch": "cygnus/claude-ui"}),
+            task("failed", "10:04:00", "10:04:30", status="failed", current_activity="Missing file"),
+            task("codex-api", "11:00:00"),
+        ]
+        swarm = bridge.build_swarm_snapshot(reversed(tasks), root=self.brain, swarm_id="studio-cid")["selected_swarm"]
+        self.assertEqual((swarm["title"], swarm["worker_count"], swarm["active_worker_count"]),
+                         ("studio · 4 workers", 4, 2))
+        self.assertEqual(swarm["created_at"], tasks[3]["created_at"])
+        self.assertEqual(swarm["last_activity"], tasks[-1]["created_at"])
+        self.assertEqual(swarm["plan"]["goal"], {"title": swarm["title"], "line": "4 Cygnus workers in studio"})
+        agents = {a["name"]: a for a in swarm["agents"]}
+        self.assertEqual({name for name, a in agents.items() if a["is_prior_epoch"]}, {"old-wave", "nearby", "other"})
+        self.assertTrue(agents["claude-ui"]["worktree_enabled"])
+        self.assertEqual((agents["claude-ui"]["provider"], agents["claude-ui"]["project"]), ("claude", "studio"))
+        board = swarm["board"]
+        self.assertEqual([post["seq"] for post in board], list(range(1, len(board) + 1)))
+        self.assertEqual([post["time"] for post in board], sorted(post["time"] for post in board))
+        brief = next(p for p in board if p["targets"] == ["claude-ui"])
+        self.assertEqual(brief["text"], "@claude-ui UI work\nBuild a tab")
+        self.assertEqual(brief["codex_refs"], ["claude-ui"])
+        done = next(p for p in board if p["agent"] == "codex:done")
+        self.assertEqual(done["text"], "@coordinator [done] done: Green")
+        self.assertIn("@coordinator Blocker (failed) failed: Missing file", [p["text"] for p in board])
+        edges = {(e["source"], e["target"]): e for e in swarm["topology"]["edges"]}
+        dispatch = edges["coordinator", "codex:claude-ui"]
+        self.assertEqual((dispatch["count"], dispatch["seqs"], dispatch["preview"]), (1, [brief["seq"]], brief["preview"]))
+        self.assertEqual(edges["codex:done", "coordinator"]["seqs"], [done["seq"]])
+
+        # A long-running worker extends the wave beyond the end of a later, shorter task.
+        settled = [task("first", "09:00:00", "09:01:00"), task("long", "09:11:01", "09:40:00"),
+                   task("short", "09:12:00", "09:13:00"), task("last", "09:50:00", "09:51:00")]
+        swarm = bridge.build_swarm_snapshot(settled, root=self.brain, swarm_id="studio-cid")["selected_swarm"]
+        self.assertEqual(swarm["worker_count"], 3)
+        self.assertEqual([a["name"] for a in swarm["agents"] if a["is_prior_epoch"]], ["first"])
+
+    def test_managed_wire_budget_keeps_current_worker_and_pinned_session(self):
+        server = load_server()
+        base = {"coordinator_conversation_id": "large", "status": "completed",
+                "task_title": "界" * 200, "created_at": "2026-12-04T10:00:00Z"}
+        tasks = [{**base, "task_id": f"old-{i}"} for i in range(500)]
+        tasks.append({**base, "task_id": "z-live", "status": "running", "alive": True,
+                      "created_at": "2026-12-04T12:00:00Z"})
+        snapshot = bridge.build_swarm_snapshot(tasks, root=self.brain, swarm_id="large")
+        summaries = [{"swarm_id": f"session-{i}", "title": "界" * 100} for i in range(1500)] + snapshot["swarms"]
+        snapshot.update(swarms=summaries, archived_swarms=summaries.copy())
+        server.fit_swarm_budget(snapshot, "Cygnus", include_detail=False)
+        self.assertLess(server.wire_size(snapshot), 948_000)
+        for key in ("swarms", "archived_swarms"):
+            self.assertIn("large", {entry["swarm_id"] for entry in snapshot[key]})
+        swarm = snapshot["selected_swarm"]
+        self.assertIn("codex:z-live", {a["agent_id"] for a in swarm["agents"]})
+        self.assertEqual(swarm["board"][-1]["targets"], ["z-live"])
+        self.assertTrue(swarm["board_truncated"])
+
+    def test_managed_detail_replay_and_analytics_keep_coordinator_source(self):
+        server = load_server()
+        tasks_root = self.root / "state" / "tasks"
+        self.write(tasks_root / "local" / "meta.json", {
+            "task_id": "local", "status": "completed", "runner": "claude_code", "title": "Build UI",
+            "created_at": "2026-12-04T10:01:00Z", "finished_at": "2026-12-04T10:02:00Z",
+            "requested_workdir": str(self.workspace),
+        })
+        self.journal(self.transcript("standalone"), [
+            self.step(0, "USER_INPUT", "10:00:00", content="<USER_REQUEST>Make a dashboard</USER_REQUEST>"),
+            self.step(1, "PLANNER_RESPONSE", "10:01:00", model="gemini-4-carbon-medium", input_tokens=12,
+                      tool_calls=[self.call("cygnus_dispatch", task_id="local")]),
+            self.step(2, "GENERIC", "10:02:00", content="Finished"),
+        ])
+        args = {"surface": "conversation", "swarm_id": "standalone", "conversation_id": "standalone", "limit": 0}
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_BRAIN_DIR": str(self.brain),
+                                         "CYGNUS_CLAUDE_DIR": str(self.root / "claude")}), \
+                mock.patch.multiple(server, STATE_ROOT=tasks_root.parent, TASKS_ROOT=tasks_root,
+                                    load_cached_quota=mock.Mock(return_value={}), refresh_all_quotas=mock.Mock(),
+                                    get_accounts_snapshot=mock.Mock(return_value={})):
+            normal, _ = server.handle_cygnus_monitor({**args, "task_id": "agy:standalone"})
+            detail, _ = server.handle_cygnus_monitor({**args, "swarm_member": "coordinator", "include_detail": True})
+            replay, _ = server.handle_cygnus_monitor({**args, "replay_seq": 2})
+        self.assertEqual(normal["selected_task"]["source_kind"], "antigravity")
+        self.assertEqual(normal["selected_swarm"]["title"], "toolkit · Build UI")
+        self.assertEqual(detail["swarm_member_detail"]["config"]["session_id"], "standalone")
+        self.assertEqual(detail["selected_swarm"]["agents"][1]["provider"], "claude")
+        self.assertEqual(replay["replay_posts"], normal["selected_swarm"]["board"])
+        self.assertEqual(replay["replay_posts"][0]["targets"], ["local"])
+
     def test_native_members_board_plan_and_detail(self):
         snapshot = self.snapshot(swarm_member="claude-stats", include_detail=True)
         self.assertEqual(snapshot["swarms"][0]["title"], "Hybrid toolkit")
