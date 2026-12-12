@@ -553,22 +553,23 @@ def task_end(task):
 
 
 def current_wave(tasks):
-    """Partition chronologically ordered tasks, keeping all live workers in the current epoch."""
-    waves = [[]]
+    """Keep the latest wave of chronologically ordered tasks, including all live workers."""
+    wave, live = [], []
     wave_max_end = None
     for task in tasks:
         start, end = timestamp(task.get("created_at")), task_end(task)
-        if (wave_max_end is not None and start is not None and start > wave_max_end + 600
-                and not task.get("alive") and not waves[-1][-1].get("alive")):
-            waves.append([])
+        # Only a settled wave can end, even if its most recent worker has finished.
+        if not live and wave_max_end is not None and start is not None and start > wave_max_end + 30:
+            wave = []
             wave_max_end = None
-        waves[-1].append(task)
+        wave.append(task)
+        if task.get("alive"):
+            live.append(task)
         if end is not None and (wave_max_end is None or end > wave_max_end):
             wave_max_end = end
 
-    live = [task for task in tasks if task.get("alive")]
     if not live:
-        return waves[-1]
+        return wave
     first = min((ts for task in live if (ts := timestamp(task.get("created_at"))) is not None), default=None)
 
     def repo(task):
@@ -578,17 +579,18 @@ def current_wave(tasks):
     roots = {repo(task) for task in live}
 
     def concurrent(task):
-        end = task_end(task)
-        if task.get("alive") or first is None or end is None or end >= first:
+        if task.get("alive"):
             return True
-        if end < first - 120:
-            return False
+        end = task_end(task)
+        if first is not None and end is not None and end != first:
+            return end > first
+        # Equal or missing timestamps cannot establish overlap across projects.
         if len(roots) == 1 and repo(live[0]) and repo(task):
             return repo(task) in roots
         return not (len(projects) == 1 and live[0].get("project") and task.get("project")
                     and task["project"] not in projects)
 
-    return [task for wave in waves if any(t.get("alive") for t in wave) for task in wave if concurrent(task)]
+    return [task for task in wave if concurrent(task)]
 
 
 def managed_posts(tasks):

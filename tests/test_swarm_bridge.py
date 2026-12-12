@@ -153,18 +153,53 @@ class SwarmBridgeTest(unittest.TestCase):
             self.assertEqual(sorted(ref for p in swarm["board"] for ref in p["codex_refs"]), ids)
             json.dumps(snapshot)
 
+    @staticmethod
+    def managed_task(name, start, end=None, project="studio", **extra):
+        return {"task_id": name, "project": project, "coordinator_conversation_id": "studio-cid",
+                "created_at": "2026-12-04T" + start + "Z", "alive": end is None,
+                "finished_at": "2026-12-04T" + end + "Z" if end else None,
+                "status": "completed" if end else "running", **extra}
+
+    def test_managed_waves_stay_separate_across_95_second_review_gap(self):
+        task = self.managed_task
+        prior = [task("w1-backend-runtime-api", "23:00:00", "23:13:00"),
+                 task("w1-paths-cluster", "23:00:00", "23:15:00"),
+                 task("w1-sim-cleanup-tests", "23:00:00", "23:18:00")]
+        for first_end, second_end, active in ((None, None, 2), ("23:22:00", None, 1),
+                                               ("23:22:00", "23:25:00", 0)):
+            with self.subTest(active=active):
+                current = [task("w2-headless-episode-core", "23:19:35", first_end),
+                           task("w2-wire-runtime-api", "23:19:35", second_end)]
+                snapshot = bridge.build_swarm_snapshot(prior + current, root=self.brain, swarm_id="studio-cid")
+                swarm = snapshot["selected_swarm"]
+                workers = {a["codex_task_id"]: a["is_prior_epoch"] for a in swarm["agents"] if a["kind"] == "codex"}
+                self.assertEqual(workers, {**{t["task_id"]: True for t in prior},
+                                           **{t["task_id"]: False for t in current}})
+                self.assertEqual((swarm["worker_count"], swarm["active_worker_count"]), (2, active))
+
+    def test_managed_wave_boundaries_and_live_worker_before_settled_sibling(self):
+        task = self.managed_task
+        prior = task("prior", "09:00:00", "09:01:00")
+        for start, expected in (("09:01:30", ["prior", "next"]), ("09:01:31", ["next"])):
+            wave = bridge.current_wave([prior, task("next", start, "09:02:00")])
+            self.assertEqual([t["task_id"] for t in wave], expected)
+
+        live = task("live", "09:01:00", repo_root="/studio")
+        unknown = task("unknown", "09:00:00", "invalid", project="other")
+        other_repo = task("other-repo", "09:00:00", "09:01:00", repo_root="/elsewhere")
+        sibling = task("sibling", "09:01:01", "09:01:10")
+        later = task("later", "09:20:00", "09:21:00")
+        wave = bridge.current_wave([other_repo, prior, unknown, live, sibling, later])
+        self.assertEqual(wave, [prior, live, sibling, later])
+
     def test_managed_epochs_posts_and_topology(self):
-        def task(name, start, end=None, project="studio", **extra):
-            return {"task_id": name, "project": project, "coordinator_conversation_id": "studio-cid",
-                    "created_at": "2026-12-04T" + start + "Z", "alive": end is None,
-                    "finished_at": "2026-12-04T" + end + "Z" if end else None,
-                    "status": "completed" if end else "running", **extra}
+        task = self.managed_task
 
         tasks = [
             task("old-wave", "09:00:00", "09:30:00"),
-            task("nearby", "10:00:00", "10:01:59"),
-            task("other", "10:01:00", "10:03:30", project="other"),
-            task("done", "10:01:30", "10:02:00", report_summary="Green"),
+            task("nearby", "10:00:00", "10:03:59"),
+            task("other", "10:01:00", "10:04:00", project="other"),
+            task("done", "10:01:30", "10:04:00", report_summary="Green"),
             task("claude-ui", "10:04:00", provider="claude", task_title="UI work", prompt_preview="Build a tab",
                  worktree={"enabled": True, "branch": "cygnus/claude-ui"}),
             task("failed", "10:04:00", "10:04:30", status="failed", current_activity="Missing file"),
@@ -196,7 +231,7 @@ class SwarmBridgeTest(unittest.TestCase):
 
         # A long-running worker extends the wave beyond the end of a later, shorter task.
         settled = [task("first", "09:00:00", "09:01:00"), task("long", "09:11:01", "09:40:00"),
-                   task("short", "09:12:00", "09:13:00"), task("last", "09:50:00", "09:51:00")]
+                   task("short", "09:12:00", "09:13:00"), task("last", "09:40:30", "09:51:00")]
         swarm = bridge.build_swarm_snapshot(settled, root=self.brain, swarm_id="studio-cid")["selected_swarm"]
         self.assertEqual(swarm["worker_count"], 3)
         self.assertEqual([a["name"] for a in swarm["agents"] if a["is_prior_epoch"]], ["first"])
