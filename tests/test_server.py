@@ -1688,7 +1688,9 @@ class SessionScopeTests(unittest.TestCase):
         self.assertEqual(self.scoped(conversation_id=""), ([], None, ""))
         self.assertEqual(self.scoped(conversation_id="../" + self.OLD), ([], None, self.NEW))
         for meta in ({"conversationId": self.OLD}, {"com.google.antigravity/conversationId": self.OLD},
-                     {"com.google.antigravity/context": {"conversationId": self.OLD}}):
+                     {"com.google.antigravity/context": {"conversationId": self.OLD}},
+                     {"cascadeId": self.OLD}, {"com.google.antigravity/cascadeId": self.OLD},
+                     {"com.google.antigravity/context": {"cascadeId": self.OLD}}):
             with self.subTest(meta=meta):
                 self.assertEqual(self.scoped(meta), (*shown, self.OLD))
         for meta in ("conversationId", [], {"conversationId": 7}, {"com.google.antigravity/context": self.OLD}):

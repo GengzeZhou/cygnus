@@ -2273,10 +2273,11 @@ def resolve_session_scope(args, meta, discovered=None):
     """Find the conversation a Studio pane belongs to: explicit ID, then the focused hub page, then disk."""
     meta = meta if isinstance(meta, dict) else {}
     context = meta.get("com.google.antigravity/context")
-    explicit = [cid for cid in (args.get("conversation_id"), meta.get("conversationId"),
-                                meta.get("com.google.antigravity/conversationId"),
-                                meta.get("com.google.antigravity/context.conversationId"),
-                                context.get("conversationId") if isinstance(context, dict) else None)
+    explicit = [cid for cid in (args.get("conversation_id"),
+                                *(source for key in ("conversationId", "cascadeId") for source in (
+                                    meta.get(key), meta.get(f"com.google.antigravity/{key}"),
+                                    meta.get(f"com.google.antigravity/context.{key}"),
+                                    context.get(key) if isinstance(context, dict) else None)))
                 if isinstance(cid, str)]
     cid = next((cid for cid in explicit if swarm_bridge.valid_id(cid)), "" if "" in explicit else None)
     if cid is not None:
