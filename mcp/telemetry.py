@@ -11,7 +11,7 @@ import shutil
 import sys
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from cygnus_platform import file_lock, read_json_file, replace_file, retry_file_access
@@ -794,10 +794,11 @@ def migrate_history(legacy_root: Path, state_root: Path) -> None:
             _sync_exports(state_root, merged)
 
 
-def _commit_record(state_root: Path, record: dict, records: dict) -> dict:
+def _commit_record(state_root: Path, record: dict, records: dict, *, sync=True) -> dict:
     record["source"] = "live"
     records[record["task_id"]] = record
-    _sync_exports(state_root, records.values())
+    if sync:
+        _sync_exports(state_root, records.values())
     return record
 
 
@@ -836,7 +837,27 @@ def external_feedback(state_root: Path) -> dict:
     return read_meta(state_root / "external_feedback.json") or {}
 
 
-def record_feedback(state_root: Path, task_id: str, updates: dict) -> dict:
+@contextmanager
+def feedback_batch(state_root: Path):
+    """Share one ledger transaction across captures. Most hook scans write nothing."""
+    with ExitStack() as stack:
+        records = None
+        locked = False
+
+        def get_records():
+            nonlocal locked, records
+            if not locked:
+                stack.enter_context(transaction(state_root))
+                locked = True
+            if records is None:
+                records = {item["task_id"]: item for item in load_or_build_records(state_root)}
+                stack.callback(_sync_exports, state_root, records.values())
+            return records
+
+        yield get_records
+
+
+def record_feedback(state_root: Path, task_id: str, updates: dict, *, batch=None) -> dict:
     validate_session_id(task_id)
     changes = {key: updates[key] for key in FEEDBACK_FIELDS if key in updates}
     if "rating" in changes and (type(changes["rating"]) is not int or not 1 <= changes["rating"] <= 5):
@@ -868,7 +889,7 @@ def record_feedback(state_root: Path, task_id: str, updates: dict) -> dict:
 
     task_dir = state_root / "tasks" / task_id
     path = task_dir / "meta.json"
-    with transaction(state_root):
+    with (transaction(state_root) if batch is None else nullcontext(batch())) as records:
         meta = read_meta(path)
         if not meta:
             raise ValueError(f"Task not found: {task_id}")
@@ -879,7 +900,8 @@ def record_feedback(state_root: Path, task_id: str, updates: dict) -> dict:
         running = meta.get("status") in ("starting", "running")
         if prompt.strip() and target == current_round and running:
             raise ValueError(f"Round {target} has not finished for task '{task_id}'")
-        records = {item["task_id"]: item for item in load_or_build_records(state_root)}
+        if records is None:
+            records = {item["task_id"]: item for item in load_or_build_records(state_root)}
         prior = records.get(meta.get("task_id") or task_id)
         if running and prior:
             record = {**prior, "feedback": merge_stored_feedback(prior.get("feedback"), meta.get("feedback"))}
@@ -899,7 +921,7 @@ def record_feedback(state_root: Path, task_id: str, updates: dict) -> dict:
         meta["feedback"] = feedback
         update_totals(meta, task_dir)
         write_meta(path, meta)
-        _commit_record(state_root, record, records)
+        _commit_record(state_root, record, records, sync=batch is None)
     return {
         "task_id": task_id,
         "feedback": record["feedback"],

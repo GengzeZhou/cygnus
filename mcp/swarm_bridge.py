@@ -292,10 +292,12 @@ def step_calls(step):
     return [call for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
 
 
-def dispatch_ids(step):
-    for call in step_calls(step):
-        args = as_object(call.get("args"))
+def dispatch_ids(step, calls=None):
+    for call in step_calls(step) if calls is None else calls:
         name = string(call.get("name"))
+        if name != "call_mcp_tool" and name not in DISPATCH_TOOLS:
+            continue
+        args = as_object(call.get("args"))
         if name == "call_mcp_tool":
             name = string(unwrap(args.get("ToolName")))
         if name in DISPATCH_TOOLS:
@@ -322,6 +324,14 @@ def file_metadata(path, workspace):
 def tool_path(args):
     return string(unwrap(args.get("Path") or args.get("TargetFile") or args.get("path")
                          or args.get("AbsolutePath") or args.get("FilePath") or args.get("file_path")))
+
+
+@lru_cache(maxsize=512)
+def file_parent(path):
+    file = PureWindowsPath(path)
+    if not file.drive:
+        file = Path(path)
+    return str(file.parent) if file.is_absolute() else None
 
 
 TOOL_TITLES = {"read_file": "Read file", "search_web": "Search web", "swarm": "Manage swarm",
@@ -379,9 +389,22 @@ def stream_item(step, suffix, kind, title, body, status="completed", meta=None):
 @lru_cache(maxsize=24)
 def parse_transcript(path, version, workspace=""):
     """Cache by file identity, including changes to existing RUNNING rows."""
+    return _read_transcript(path, version, workspace, context_only=False)
+
+
+@lru_cache(maxsize=2048)
+def dispatch_context(path, version):
+    """Index ownership without building a stream or evicting open transcripts."""
+    return _read_transcript(path, version, "", context_only=True)
+
+
+def _read_transcript(path, version, workspace, *, context_only):
     usage = dict.fromkeys(("input_tokens", "cached_input_tokens", "output_tokens"), 0)
-    events = deque(maxlen=MAX_STREAM_ITEMS)
-    pending = deque()
+    # Defer rendering until we know which calls (and their results) are visible.
+    tail = deque(maxlen=MAX_STREAM_ITEMS)
+    pending = []
+    pending_running = False
+    next_result = 0
     dispatched = set()
     created_at = updated_at = model = None
     prior = None
@@ -392,92 +415,110 @@ def parse_transcript(path, version, workspace=""):
     prompt = ""
     file_dirs = Counter()
 
-    def add(item):
-        nonlocal item_count
-        events.append(item)
-        item_count += 1
-
     def collect_context(step):
         nonlocal prompt
-        if not prompt and (match := USER_REQUEST.search(string(step.get("content")))):
+        if not prompt and step.get("content") and (match := USER_REQUEST.search(string(step["content"]))):
             prompt = match[1].strip()
-        for call in step_calls(step):
-            if call.get("name") in FILE_TOOLS:
-                path = tool_path(as_object(call.get("args")))
-                file = PureWindowsPath(path) if PureWindowsPath(path).drive else Path(path)
-                if file.is_absolute():
-                    file_dirs[str(file.parent)] += 1
+        calls = step_calls(step)
+        if calls or step.get("type") == "SYSTEM_MESSAGE":
+            dispatched.update(dispatch_ids(step, calls))
+        if not context_only:
+            for call in calls:
+                if call.get("name") in FILE_TOOLS:
+                    path = tool_path(as_object(call.get("args")))
+                    if parent := file_parent(path):
+                        file_dirs[parent] += 1
+        return calls
 
+    decode = json.JSONDecoder(parse_constant=reject_constant).decode
     try:
         for head, content in transcript_lines(path, version[1]) if version else ():
             for raw in head.split(b"\n"):
                 step = parse_object(raw)
                 created_at = created_at or string(step.get("created_at")) or None
                 model = string(step.get("model")) or model
-                dispatched.update(dispatch_ids(step))
                 collect_context(step)
             for raw in content.split(b"\n"):
-                step = parse_object(raw)
-                if not step:
+                try:
+                    step = decode(raw.decode("utf-8"))
+                except (ValueError, RecursionError):
+                    # Preserve json.loads' handling of alternate encodings and BOMs.
+                    step = parse_object(raw)
+                if not isinstance(step, dict) or not step:
                     continue
-                collect_context(step)
+                calls = collect_context(step)
+                date = step.get("created_at")
+                if isinstance(date, str) and date:
+                    created_at = created_at or date
+                    updated_at = date
+                kind = step.get("type")
+                if kind == "PLANNER_RESPONSE":
+                    model = string(step.get("model")) or model
+                if context_only:
+                    continue
                 step.setdefault("step_index", step_count)
                 step_count += 1
-                created_at = created_at or string(step.get("created_at")) or None
-                updated_at = string(step.get("created_at")) or updated_at
-                current = timestamp(step.get("created_at"))
+                current = timestamp(date) if date else None
                 if current is not None:
                     if prior is not None and not waiting and 0 <= current - prior <= 180:
                         elapsed += current - prior
                     prior = current
-                dispatched.update(dispatch_ids(step))
-                kind = step.get("type")
                 working = step.get("status") == "RUNNING"
                 if kind == "SYSTEM_MESSAGE":
                     waiting = False
                 if kind == "PLANNER_RESPONSE":
-                    model = string(step.get("model")) or model
                     for key, source in (("input_tokens", "input_tokens"), ("cached_input_tokens", "cache_read_tokens"),
                                         ("output_tokens", "output_tokens")):
-                        usage[key] += max(0, integer(step.get(source)))
+                        tokens = step.get(source)
+                        if type(tokens) is int and tokens > 0:
+                            usage[key] += tokens
                     body = string(step.get("content"))
                     if body.strip():
-                        add(stream_item(step, "message", "message", "Assistant", body,
-                                        "running" if working else "completed"))
-                    pending.clear()
-                    for index, call in enumerate(step_calls(step)):
-                        item = tool_activity(call, step, {}, workspace, index)
-                        add(item)
-                        pending.append((call, step, index, item))
+                        tail.append((step, "message", None, None))
+                        item_count += 1
+                    pending = calls
+                    pending_running = step.get("status") not in ("ERROR", "FAILED")
+                    next_result = 0
+                    item_count += len(calls)
+                    for index, call in enumerate(calls):
+                        tail.append((step, index, call, None))
                         if call.get("name") == "swarm_wait":
                             waiting = True
-                elif kind == "GENERIC" and pending:
-                    call, planner, index, item = pending.popleft()
-                    item.update(tool_activity(call, planner, step, workspace, index))
+                elif kind == "GENERIC" and next_result < len(pending):
+                    # Calls from the latest planner form the suffix of the stream.
+                    # Consume results even for calls already evicted from the deque.
+                    offset = next_result - len(pending)
+                    if -offset <= len(tail):
+                        planner, index, call, _ = tail[offset]
+                        tail[offset] = (planner, index, call, step)
+                    next_result += 1
     except OSError:
         pass
+    context = {"created_at": created_at, "updated_at": updated_at, "model": model,
+               "dispatched_codex_ids": sorted(dispatched)}
+    if context_only:
+        return {**context, "prompt": compact(prompt[:32001], 100)}
+
+    events = [
+        tool_activity(call, planner, result or {}, workspace, index) if call is not None else
+        stream_item(planner, index, "message", "Assistant", planner["content"],
+                    "running" if planner.get("status") == "RUNNING" else "completed")
+        for planner, index, call, result in tail
+    ]
+    if pending_running and not working:
+        working = any(call.get("name") != "swarm_wait" for call in pending[next_result:])
     usage["total_tokens"] = sum(usage.values())
     recent = []
-    for item in list(events)[-8:]:
+    for item in events[-8:]:
         text = compact(item["body"], 180) if item["kind"] == "message" else item["title"]
         recent.append({"kind": item["kind"], "title": item["title"], "text": text or item["title"],
                        "status": item["status"], "ts": item["ts"]})
-    return {"created_at": created_at, "updated_at": updated_at, "model": model, "total_usage": usage,
+    return {**context, "total_usage": usage,
             "prompt": prompt[:32001], "file_workspace": file_dirs.most_common(1)[0][0] if file_dirs else "",
             "active_duration_seconds": round(elapsed, 2), "event_count": step_count,
-            "working": working or any(call.get("name") != "swarm_wait" and item["status"] == "running"
-                                      for call, _, _, item in pending),
-            "dispatched_codex_ids": sorted(dispatched), "recent_activities": recent,
-            "stream_messages": list(events), "total_stream_items": item_count,
+            "working": working, "recent_activities": recent,
+            "stream_messages": events, "total_stream_items": item_count,
             "messages_truncated": bounded or item_count > len(events)}
-
-
-@lru_cache(maxsize=2048)
-def dispatch_context(path, version):
-    # Keep the ownership index warm even when the full transcript cache rolls over.
-    data = parse_transcript(path, version)
-    return {"dispatched_codex_ids": data["dispatched_codex_ids"], "created_at": data["created_at"],
-            "updated_at": data["updated_at"], "model": data["model"], "prompt": compact(data["prompt"], 100)}
 
 
 def board_task_ids(post, task_ids):

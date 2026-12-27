@@ -156,6 +156,37 @@ class HookSubprocessTests(unittest.TestCase):
             for entry in read(path).get("feedback", {}).get("user_first_prompts", [])
         }
 
+    def test_many_captures_share_one_ledger_read_and_export(self):
+        import telemetry
+
+        paths = [self.task(f"batch-{i}") for i in range(12)]
+        self.append(*(wakeup("unknown", result(p.parent.name, artifacts={})) for p in paths), user("reply"))
+        with mock.patch.object(telemetry, "load_or_build_records", wraps=telemetry.load_or_build_records) as load, \
+                mock.patch.object(telemetry, "_sync_exports", wraps=telemetry._sync_exports) as sync:
+            hook.update_state(self.state_path(), "conv", str(self.transcript), self.state_root, None)
+        load.assert_called_once()
+        sync.assert_called_once()
+        records = telemetry.load_records(self.state_root)
+        self.assertEqual(len(records), len(paths))
+        self.assertTrue(all(record["rounds"][0]["user_first_prompt"] == "reply" for record in records))
+
+    def test_capture_deadline_defers_remaining_tasks_with_original_reply(self):
+        first, second = self.task("first"), self.task("second")
+        self.append(user("initial"), wakeup("unknown", result("first", artifacts={})),
+                    wakeup("unknown", result("second", artifacts={})), user("first reply"))
+        with mock.patch.object(hook, "time") as clock:
+            clock.monotonic.side_effect = [10, 11, 13.6]
+            hook.update_state(self.state_path(), "conv", str(self.transcript), self.state_root, "first reply")
+        self.assertEqual(self.prompts(first), {1: "first reply"})
+        self.assertEqual(self.prompts(second), {})
+        state = read(self.state_path())
+        self.assertEqual(state["recorded"], {"first": [1]})
+        self.assertEqual(state["pending"]["second"]["reply"], "first reply")
+        self.append(user("later reply"))
+        self.invoke("later reply")
+        self.assertEqual(self.prompts(second), {1: "first reply"})
+        self.assertEqual(read(self.state_path())["pending"], {})
+
     def test_wakeup_announces_a_round_once_even_with_preexisting_reply_and_legacy_state(self):
         task = self.task(
             "finished", model="requested", effective_model="actual",

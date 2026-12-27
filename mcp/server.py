@@ -2014,7 +2014,10 @@ def build_task_detail(task_dir, meta, alive, summary, record):
 
 
 def wire_size(value):
-    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    # Go's encoding/json also escapes HTML characters and Unicode line separators.
+    data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return (len(data) + 5 * (data.count(b"<") + data.count(b">") + data.count(b"&"))
+            + 3 * (data.count(b"\xe2\x80\xa8") + data.count(b"\xe2\x80\xa9")))
 
 
 def _excerpt(value, limit):
@@ -2122,6 +2125,26 @@ def task_limit(args: Dict[str, Any]) -> int:
     return limit
 
 
+def monitor_task_row(summary):
+    """Keep the selected task and cached session metadata intact for detail views."""
+    row = summary.copy()
+    for key, limit in (("prompt_preview", 320), ("task_summary", 220)):
+        if isinstance(row.get(key), str):
+            row[key] = row[key][:limit]
+    if isinstance(row.get("feedback"), dict):
+        row["feedback"] = {k: v for k, v in row["feedback"].items() if k != "user_first_prompts"}
+    recent = []
+    for activity in (row.get("recent_activities") or [])[-6:]:
+        if isinstance(activity, dict):
+            activity = activity.copy()
+            for key, limit in (("text", 220), ("report_summary", 240)):
+                if isinstance(activity.get(key), str):
+                    activity[key] = activity[key][:limit]
+            recent.append(activity)
+    row["recent_activities"] = recent
+    return row
+
+
 def monitor_swarm(args, discovered, catalog, load_summary, feedback):
     snapshot = swarm_bridge.build_swarm_snapshot(
         ({"task_id": task_id} for task_id in catalog), swarm_id=args.get("swarm_id"),
@@ -2142,39 +2165,76 @@ def monitor_swarm(args, discovered, catalog, load_summary, feedback):
     return snapshot
 
 
+def _trim_board(posts, excess, minimum):
+    """Drop oldest posts without serializing the rest of the swarm again."""
+    count = 0
+    while excess > 0 and len(posts) - count > minimum:
+        excess -= wire_size(posts[count]) + (len(posts) - count > 1)
+        count += 1
+    del posts[:count]
+    return excess
+
+
+def _agent_priority(agent):
+    coordinator = agent.get("lane") == 0 or agent.get("role") == "coordinator" or agent["agent_id"] == "coordinator"
+    recent = swarm_bridge.timestamp((agent.get("latest_activity") or {}).get("ts")) or 0
+    return (not coordinator, bool(agent.get("is_system_helper")), not agent.get("alive"),
+            bool(agent.get("is_prior_epoch")), -recent, -agent.get("last_read_seq", 0), -agent.get("rank", 0))
+
+
 def fit_swarm_budget(snapshot, content, *, include_detail):
     """Keep board history and graph data from crowding out session details."""
     swarm = snapshot["selected_swarm"]
+    swarm_size = wire_size(swarm) if swarm is not None else 0
+    detail_reserve = 80_000 if include_detail else 0
+    budget = 940_000 - wire_size(content)
+    base_budget = budget - min(swarm_size, 180_000) - detail_reserve
+    base_size = wire_size({**snapshot, "selected_swarm": None})
+
+    # A nonempty array loses one comma per removed element. Measure only the
+    # removed chunks, including that comma instead of the two array brackets.
+    tasks = snapshot.get("tasks") or []
+    if base_size > base_budget and len(tasks) > 20:
+        selected_id = (snapshot.get("selected_task") or {}).get("task_id")
+        candidates = [i for i in range(20, len(tasks)) if not tasks[i].get("alive")
+                      and (selected_id is None or tasks[i].get("task_id") != selected_id)]
+        if candidates:
+            snapshot["tasks_truncated"] = True
+            base_size += len(',"tasks_truncated":true')
+            removed = set()
+            while candidates and base_size > base_budget:
+                chunk = candidates[-8:]
+                del candidates[-8:]
+                base_size -= wire_size([tasks[i] for i in chunk]) - 1
+                removed.update(chunk)
+            tasks[:] = [task for i, task in enumerate(tasks) if i not in removed]
+
     # A pinned conversation can carry the entire archive twice. Keep active and
     # recently updated entries first if the lists themselves exceed the budget.
-    reserve = (80_000 if include_detail else 0) + (min(wire_size(swarm), 80_000) if swarm else 0)
-    budget = 948_000 - wire_size(content)
-    base_size = wire_size({**snapshot, "selected_swarm": None})
-    while base_size + reserve > budget:
+    while base_size > base_budget:
         entries = max((snapshot.get(key, []) for key in ("archived_swarms", "swarms")), key=len)
         if len(entries) <= 1:
             break
         keep = len(entries) - max(1, len(entries) // 4)
         if swarm:
-            pinned = next((item for item in entries[keep:] if item["swarm_id"] == swarm["swarm_id"]), None)
-            if pinned:
-                entries[keep - 1] = pinned
+            for i in range(keep, len(entries)):
+                if entries[i]["swarm_id"] == swarm["swarm_id"]:
+                    entries[keep - 1], entries[i] = entries[i], entries[keep - 1]
+                    break
+        base_size -= wire_size(entries[keep:]) - 1
         del entries[keep:]
-        snapshot["swarms_truncated"] = True
-        base_size = wire_size({**snapshot, "selected_swarm": None})
+        if not snapshot.get("swarms_truncated"):
+            snapshot["swarms_truncated"] = True
+            base_size += len(',"swarms_truncated":true')
     if swarm is None:
         return
-    available = min(300_000, budget - base_size)
-    if include_detail:
-        available = max(0, available - 80_000)
-    if wire_size(swarm) <= available:
+    available = max(0, min(300_000, budget - base_size - detail_reserve))
+    if swarm_size <= available:
         return
     swarm["board_truncated"] = True
     swarm["board"] = [{**post, "text": post["text"][:1200]} for post in swarm["board"]]
     managed = swarm.get("swarm_kind") == "cygnus"
-    while len(swarm["board"]) > (25 if managed else 0) and wire_size(swarm) > available:
-        swarm["board"] = swarm["board"][max(1, len(swarm["board"]) // 4):]
-    if wire_size(swarm) <= available:
+    if _trim_board(swarm["board"], wire_size(swarm) - available, 25 if managed else 1) <= 0:
         return
     swarm["topology"]["edges"] = [
         {**edge, "seqs": edge["seqs"][-20:]} for edge in swarm["topology"]["edges"]
@@ -2183,19 +2243,30 @@ def fit_swarm_budget(snapshot, content, *, include_detail):
         agent["recent_activities"] = agent["recent_activities"][-2:]
         if "dispatched_codex_ids" in agent:
             agent["dispatched_codex_ids"] = agent["dispatched_codex_ids"][-20:]
-    if managed:
-        # Drop old waves before live workers, regardless of alphabetical task ID order.
-        swarm["agents"].sort(key=lambda a: (a["lane"], a["is_prior_epoch"], not a["alive"]))
-    elif wire_size(swarm) > available:
+    excess = wire_size(swarm) - available
+    if not managed and excess > 0 and len(swarm["topology"]["edges"]) > 160:
         swarm["topology"]["edges"] = sorted(swarm["topology"]["edges"], key=lambda edge: edge["latest_seq"] or 0)[-160:]
-    while swarm["agents"] and wire_size(swarm) > available:
-        swarm["agents"] = swarm["agents"][:-(max(1, len(swarm["agents"]) // 4))]
+        excess = wire_size(swarm) - available
+    if excess <= 0:
+        return
+    # Prefer the coordinator and current workers over helpers and prior waves.
+    swarm["agents"].sort(key=_agent_priority)
+    minimum = 5 if available >= 16_000 else 0
+    while len(swarm["agents"]) > minimum and excess > 0:
+        count = len(swarm["agents"])
+        del swarm["agents"][max(minimum, count - max(1, count // 4)):]
         ids = {agent["agent_id"] for agent in swarm["agents"]}
         swarm["topology"]["nodes"] = [node for node in swarm["topology"]["nodes"] if node["agent_id"] in ids]
         swarm["topology"]["edges"] = [edge for edge in swarm["topology"]["edges"]
                                       if edge["source"] in ids and edge["target"] in ids]
-    while swarm["board"] and wire_size(swarm) > available:
-        swarm["board"].pop(0)
+        excess = wire_size(swarm) - available
+    if _trim_board(swarm["board"], excess, 0) > 0:
+        # Keep the small roster even when a large plan or activity fills the budget.
+        swarm["plan"] = {}
+        swarm["topology"]["edges"] = []
+        for agent in swarm["agents"]:
+            agent.update(recent_activities=[], latest_activity=None, task_summary="")
+            agent.pop("feedback", None)
 
 
 def resolve_session_scope(args, meta, discovered=None):
@@ -2388,7 +2459,7 @@ def handle_cygnus_monitor(args: Dict[str, Any], meta: Any = None) -> Tuple[Dict[
         return built[task_id]
 
     task_ids = sorted([*catalog, *external], key=sort_key, reverse=True)
-    summaries = [load_summary(task_id) for task_id in task_ids[:limit]]
+    summaries = [monitor_task_row(load_summary(task_id)) for task_id in task_ids[:limit]]
     selected = load_summary(selected_id) if selected_id in catalog or selected_id in external else None
     detail = None
     if selected and args.get("include_detail"):
@@ -2433,7 +2504,7 @@ def handle_cygnus_monitor(args: Dict[str, Any], meta: Any = None) -> Tuple[Dict[
         **monitor_swarm(args, scoped, catalog, load_summary, feedback),
     }
     lines = [f"Cygnus: {active_count} active, {len(task_ids)} total"]
-    visible = summaries + ([selected] if selected and selected not in summaries else [])
+    visible = summaries + ([selected] if selected and selected_id not in task_ids[:limit] else [])
     for task in visible:
         elapsed = task["elapsed_seconds"]
         duration = f" {elapsed:g}s" if elapsed is not None else ""

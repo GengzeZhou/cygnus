@@ -1197,7 +1197,9 @@ class ServerTests(ServerHarness):
         self.assertEqual(result["usage"], USAGE)
         finished, _ = self.monitor(task_id=task_id)
         self.assertEqual(finished["active_count"], 0)
-        self.assertEqual(finished["selected_task"], finished["tasks"][0])
+        selected = finished["selected_task"]
+        self.assertGreater(len(selected["recent_activities"]), 6)
+        self.assertEqual(finished["tasks"][0], {**selected, "recent_activities": selected["recent_activities"][-6:]})
         self.assertTrue(finished["selected_task"]["current_activity"].startswith("completed ("))
 
     def test_resume_keeps_runtime_values_until_new_rollout_and_returns_rollout_usage(self):
@@ -1556,6 +1558,78 @@ class SessionScopeTests(unittest.TestCase):
     def monitor(self, meta=None, **args):
         snapshot, _ = self.server.handle_cygnus_monitor({"limit": 0, **args}, meta=meta)
         return snapshot
+
+    def populate_busy_session(self):
+        swarm = self.brain / self.OLD / ".system_generated" / "swarm"
+        members = {"coordinator": {"conversation_id": self.OLD, "role": "coordinator"}}
+        members.update({f"worker-{i}": {"role": "worker"} for i in range(49)})
+        (swarm / "members.json").write_text(json.dumps({"members": members}), encoding="utf-8")
+        posts = [{"seq": i, "agent": "coordinator", "text": f"@worker-{i} Check <x> & y"} for i in range(1, 40)]
+        (swarm / "board.jsonl").write_text("".join(json.dumps(p) + "\n" for p in posts), encoding="utf-8")
+        for i in range(8):
+            archive = self.brain / f"past-{i}" / ".system_generated" / "swarm"
+            archive.mkdir(parents=True)
+            (archive / "members.json").write_text('{"members":{"worker":{"killed":true}}}', encoding="utf-8")
+        meta = {
+            "status": "completed", "task_summary": "summary " * 60,
+            "worktree": {"enabled": True, "branch": "topic", "path": "/work/topic", "repo_root": "/repo",
+                         "base_commit": "b" * 40, "cleaned_at": None},
+            "recent_activities": [{"text": f"{i} " + "x" * 240, "report_summary": "<&>" + "y" * 250}
+                                  for i in range(15)],
+            "feedback": {"rating": 5, "notes": "keep", "user_first_prompts": [{"round": 1, "prompt": "z" * 1000}]},
+        }
+        for i in range(200):
+            task = self.state / "tasks" / f"busy-{i:03}"
+            task.mkdir(parents=True)
+            (task / "meta.json").write_text(json.dumps({**meta, "task_id": task.name}), encoding="utf-8")
+        return meta
+
+    def test_large_task_list_preserves_conversation_and_full_selection(self):
+        meta = self.populate_busy_session()
+        snapshot, content = self.server.handle_cygnus_monitor({
+            "view": "swarm", "surface": "conversation", "conversation_id": self.OLD, "limit": 200,
+            "task_id": "busy-199",
+        })
+        self.assertEqual(snapshot["total"], 200)
+        self.assertTrue(snapshot["tasks_truncated"])
+        self.assertEqual(len(snapshot["archived_swarms"]), 9)
+        self.assertEqual(len(snapshot["selected_swarm"]["agents"]), 50)
+        self.assertEqual(len(snapshot["selected_swarm"]["board"]), 39)
+        result = {"content": [{"type": "text", "text": content}], "isError": False, "structuredContent": snapshot}
+        self.assertLess(self.server.wire_size(result), 950_000)
+        row = next(task for task in snapshot["tasks"] if task["task_id"] == "busy-199")
+        selected = snapshot["selected_task"]
+        self.assertEqual(row.keys(), selected.keys())
+        self.assertEqual(row["worktree"], meta["worktree"])
+        self.assertEqual(row["feedback"], {"rating": 5, "notes": "keep"})
+        self.assertEqual(row["task_summary"], meta["task_summary"][:220])
+        self.assertEqual(row["prompt_preview"], meta["task_summary"][:320])
+        self.assertEqual(row["recent_activities"], [
+            {"text": a["text"][:220], "report_summary": a["report_summary"][:240]}
+            for a in meta["recent_activities"][-6:]
+        ])
+        for key in ("feedback", "recent_activities", "task_summary"):
+            self.assertEqual(selected[key], meta[key])
+
+    def test_go_wire_size_and_protected_rows_under_detail_pressure(self):
+        self.assertEqual(self.server.wire_size("<>&\u2028\u2029界"), 2 + 5 * 6 + 3)
+        tasks = [{"task_id": str(i), "alive": i == 98, "text": "&" * 2000} for i in range(100)]
+        snapshot = {"tasks": tasks, "selected_task": tasks[-1], "selected_swarm": None}
+        self.server.fit_swarm_budget(snapshot, "", include_detail=True)
+        self.assertEqual([t["task_id"] for t in tasks[:20]], list(map(str, range(20))))
+        self.assertEqual([t["task_id"] for t in tasks[-2:]], ["98", "99"])
+        self.assertLess(self.server.wire_size(snapshot), 860_000)
+
+    def test_oversized_swarm_keeps_coordinator_and_active_workers(self):
+        agents = [{"agent_id": str(i), "lane": 1, "rank": i, "alive": i >= 6,
+                   "recent_activities": [{"text": "x" * 70000}]} for i in range(10)]
+        agents.append({"agent_id": "lead", "lane": 0, "recent_activities": []})
+        nodes = [{"agent_id": a["agent_id"]} for a in agents]
+        swarm = {"agents": agents, "board": [], "topology": {"edges": [], "nodes": nodes}}
+        self.server.fit_swarm_budget({"selected_swarm": swarm}, "", include_detail=False)
+        for items in (swarm["agents"], swarm["topology"]["nodes"]):
+            self.assertEqual({a["agent_id"] for a in items}, {"lead", "6", "7", "8", "9"})
+        self.assertLess(self.server.wire_size(swarm), 300_000)
 
     def scoped(self, meta=None, **args):
         snapshot = self.monitor(meta, surface="conversation", **args)
