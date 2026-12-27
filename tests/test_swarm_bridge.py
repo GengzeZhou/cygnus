@@ -527,6 +527,55 @@ class SwarmBridgeTest(unittest.TestCase):
         self.write(record, {"conversation_id": "56b75e68-unsent", "updated_at": "2030-01-01T00:00:00Z"})
         self.assertEqual(bridge.resolve_active_conversation(self.brain, state), "56b75e68-unsent")
 
+    def test_only_retained_stream_items_are_rendered_and_results_stay_aligned(self):
+        path = self.transcript("many-calls")
+        steps = [
+            self.step(40, "USER_INPUT", "11:25:00", content="<USER_REQUEST>Check</USER_REQUEST>"),
+            self.step(41, "PLANNER_RESPONSE", "11:25:02", content="Starting", model="first",
+                      input_tokens=7, cache_read_tokens=2, tool_calls=[
+                          self.call("cygnus_dispatch", task_id="early"), self.call("swarm_wait")]),
+            self.step(42, "SYSTEM_MESSAGE", "11:26:02", content="Wake up"),
+            self.step(43, "PLANNER_RESPONSE", "11:26:04", output_tokens=5, content="Commands",
+                      tool_calls=[self.call("run_command", CommandLine=f"echo {i}") for i in range(205)]),
+        ]
+        steps.extend(self.step(44 + i, "GENERIC", "11:26:05", content=f"result {i}") for i in range(204))
+        self.journal(path, steps)
+        with mock.patch.object(bridge, "tool_activity", wraps=bridge.tool_activity) as tool, \
+                mock.patch.object(bridge, "stream_item", wraps=bridge.stream_item) as render:
+            data = bridge.parse_transcript(path, bridge.signature(path))
+        self.assertEqual(tool.call_count, bridge.MAX_STREAM_ITEMS)
+        self.assertEqual(render.call_count, bridge.MAX_STREAM_ITEMS)
+        self.assertEqual(data["total_stream_items"], 209)
+        self.assertEqual(data["event_count"], len(steps))
+        self.assertTrue(data["messages_truncated"])
+        self.assertTrue(data["working"])
+        self.assertEqual(data["active_duration_seconds"], 5)
+        self.assertEqual(data["dispatched_codex_ids"], ["early"])
+        self.assertEqual(data["total_usage"], {"input_tokens": 7, "cached_input_tokens": 2,
+                                               "output_tokens": 5, "total_tokens": 14})
+        messages = data["stream_messages"]
+        self.assertEqual([item["stream_id"] for item in messages], [f"43-{i}" for i in range(5, 205)])
+        self.assertEqual([item["body"] for item in messages], [f"result {i}" for i in range(5, 204)] + [""])
+        self.assertEqual([a["status"] for a in data["recent_activities"]], ["completed"] * 7 + ["running"])
+        with mock.patch.object(bridge, "stream_item", side_effect=AssertionError("Rendered ownership index")):
+            context = bridge.dispatch_context(path, bridge.signature(path))
+        self.assertEqual(context, {
+            "model": "first", "prompt": "Check", "dispatched_codex_ids": ["early"],
+            "created_at": steps[0]["created_at"], "updated_at": steps[-1]["created_at"],
+        })
+
+    def test_working_accounts_for_unrendered_pending_calls_and_planner_failure(self):
+        for status, first, working in (("DONE", "run_command", True), ("DONE", "swarm_wait", False),
+                                       ("FAILED", "run_command", False)):
+            with self.subTest(status=status, first=first):
+                path = self.transcript(status + first)
+                self.journal(path, [{"type": "PLANNER_RESPONSE", "status": status, "tool_calls": [
+                    self.call(first), *[self.call("swarm_wait") for _ in range(bridge.MAX_STREAM_ITEMS)],
+                ]}])
+                data = bridge.parse_transcript(path, bridge.signature(path))
+                self.assertEqual(data["working"], working)
+                self.assertEqual(data["stream_messages"][0]["stream_id"], "0-1")
+
     def test_large_transcript_keeps_creation_time_and_complete_tail(self):
         transcript = self.transcript("stats-cid")
         filler = self.step(10, "PLANNER_RESPONSE", "11:26:27", content="x" * (1024 * 1024))

@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -123,13 +124,13 @@ def can_capture(state_root, state, task, number):
     return True
 
 
-def record_reply(state_root, state, task, prompt):
+def record_reply(state_root, state, task, prompt, batch):
     from telemetry import record_feedback
 
     number = state["pending"].pop(task)["round"]
     try:
         if can_capture(state_root, state, task, number):
-            record_feedback(state_root, task, {"round": number, "user_first_prompt": prompt})
+            record_feedback(state_root, task, {"round": number, "user_first_prompt": prompt}, batch=batch)
     except (ValueError, OSError):
         # A failed write for one task must allow the other pending rounds to be processed.
         pass
@@ -190,8 +191,28 @@ def format_wakeup_summary(task, number, meta):
 
 
 def scan(stream, state_root, state, live_input):
+    from telemetry import feedback_batch
+
+    # Leave time for the single export and atomic cursor write before the 5s timeout.
+    deadline = time.monotonic() + 3.5
+    with feedback_batch(state_root) as batch:
+        return _scan(stream, state_root, state, live_input, batch, deadline)
+
+
+def _scan(stream, state_root, state, live_input, batch, deadline):
     from telemetry import read_meta
 
+    def flush_replies():
+        for task, entry in list(state["pending"].items()):
+            if "reply" in entry:
+                if time.monotonic() >= deadline:
+                    return False
+                record_reply(state_root, state, task, entry["reply"], batch)
+        return True
+
+    # Retry the original first reply before a later input or completion can replace it.
+    if not flush_replies():
+        return []
     baseline = live_input
     newly_completed = {}
     last_user_line = state["line_number"]
@@ -218,9 +239,11 @@ def scan(stream, state_root, state, live_input):
             prompt = user_prompt(content)
             if prompt:
                 baseline = prompt
-                for task, entry in list(state["pending"].items()):
+                for entry in state["pending"].values():
                     if entry["seen_line"] < state["line_number"]:
-                        record_reply(state_root, state, task, prompt)
+                        entry["reply"] = prompt
+                if not flush_replies():
+                    return []
         else:
             completed = completed_round(kind, content, state)
             if not completed:
@@ -235,10 +258,11 @@ def scan(stream, state_root, state, live_input):
                 state["pending"][task] = {"round": number, "seen_line": state["line_number"], "baseline_user_input": baseline}
 
     if live_input:
-        for task, entry in list(state["pending"].items()):
+        for entry in state["pending"].values():
             prior_input = entry.get("baseline_user_input")
             if prior_input is not None and live_input != prior_input:
-                record_reply(state_root, state, task, live_input)
+                entry["reply"] = live_input
+        flush_replies()
 
     summaries = []
     for (task, number), seen_line in newly_completed.items():
