@@ -753,6 +753,239 @@ assert.deepEqual(activeGrid.children.map(card => card.dataset.task), ["initial"]
         result = run_node_fixture(harness + render_code + assertions)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def bridge_fixture(self, scenario):
+        """Run the pane's real polling and host-message code against a recorded MCP host."""
+        script, = self.document.scripts
+        code = "\n".join(script[script.index(start):script.index(end)] for start, end in (
+            ("function hostConversation(", "function hostContext("), ("function schedule(", "function node("),
+            ("function tick(", "function switchView("), ('window.addEventListener("message"', "let previewSwarms = [];"),
+            ('document.addEventListener("visibilitychange"', "\nif (preview) {"),
+        ))
+        harness = """
+const assert = require("node:assert/strict");
+const timers = new Map(), calls = [], snapshots = [], pending = new Map(), parentWindow = {};
+const views = ["swarm", "tasks", "analytics", "accounts"];
+let nextTimer = 1, ticks = 0, onMessage;
+const setTimeout = (run, delay) => { timers.set(nextTimer, delay); return nextTimer++; };
+const clearTimeout = id => timers.delete(id);
+const delays = () => [...timers.values()];
+const document = {hidden: false, listeners: {}, querySelectorAll: () => [],
+  addEventListener(type, listener) { this.listeners[type] = listener; }};
+const window = {addEventListener(type, listener) { onMessage = listener; }};
+const preview = false, parentOrigin = "*";
+let ready, disposed, refreshInFlight, refreshQueued, inFlightKey, pollTimer, resizeObserver, generation, count;
+let selected, memberSelection, missingSelected, homeView, viewChosen, hostConversationId, inputConversationId;
+let swarmPinned, swarmId, hostCanMessage, selectedSwarm;
+function reset() {
+  ready = disposed = refreshInFlight = refreshQueued = swarmPinned = viewChosen = hostCanMessage = missingSelected = false;
+  hostConversationId = inputConversationId = inFlightKey = swarmId = selected = "";
+  memberSelection = selectedSwarm = null;
+  homeView = "tasks";
+  generation = ticks = calls.length = snapshots.length = 0;
+  count = 1;
+  timers.clear();
+  document.hidden = false;
+}
+const surface = () => hostCanMessage ? "conversation" : "global";
+const live = task => !!task, selectedTask = () => null, selectedSession = () => null;
+const call = (name, args) => new Promise(resolve => calls.push({name, args, resolve}));
+const toolPayload = result => result?.structuredContent ?? null;
+const setSnapshot = data => Array.isArray(data?.tasks) && !!snapshots.push(data);
+const hostContext = context => hostConversation(context);
+const switchView = () => { generation++; refresh(); };
+const switchSwarmMemberDetail = switchView;
+function showNotice(text) { assert.equal(text, ""); }
+function post() {}
+function stop() { disposed = true; }
+function updateQuotaCountdowns() { ticks++; }
+const send = data => onMessage({data: {jsonrpc: "2.0", ...data}, source: parentWindow, origin: "null"});
+const notify = (name, params) => send({method: "ui/notifications/" + name, params});
+const start = () => { reset(); send({id: 1, result: {hostContext: {}, hostCapabilities: {message: {}}}}); };
+async function reply(index, data = {tasks: []}) {
+  calls[index].resolve({structuredContent: data});
+  await new Promise(resolve => setImmediate(resolve));
+}
+"""
+        result = run_node_fixture(harness + code + scenario + """
+main().catch(error => { process.stderr.write(String(error.stack)); process.exitCode = 1; });
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for monitor polling verification")
+    def test_monitor_pauses_while_hidden_and_skips_duplicate_refreshes(self):
+        self.bridge_fixture("""
+async function main() {
+  start();
+  assert.equal(calls.length, 1);
+  // The host's tool input and result arrive at once and want the snapshot that is already in flight.
+  notify("tool-input", {arguments: {}});
+  notify("tool-result", {structuredContent: {tasks: []}});
+  notify("tool-result", {structuredContent: {tasks: [], total: 0, active_conversation_id: null}});
+  assert.equal(calls.length, 1);
+  assert.equal(refreshQueued, false);
+  assert.deepEqual(delays(), []);
+  await reply(0);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(delays(), [1000]);
+
+  refresh();
+  refresh();
+  assert.equal(calls.length, 2);
+  assert.equal(refreshQueued, false);
+  selected = "task-1";
+  refresh();
+  assert.equal(refreshQueued, true);
+  await reply(1);
+  assert.deepEqual(calls.map(item => item.args).slice(1), [{limit: 200, view: "tasks", surface: "conversation"},
+    {limit: 0, task_id: "task-1", include_detail: true, view: "tasks", surface: "conversation"}]);
+  // The same arguments after a state change still need a fresh reply.
+  generation++;
+  refresh();
+  assert.equal(refreshQueued, true);
+  await reply(2);
+  assert.equal(calls.length, 4);
+  assert.equal(snapshots.length, 3);
+
+  document.hidden = true;
+  await reply(3);
+  assert.deepEqual([refreshInFlight, inFlightKey, delays()], [false, "", []]);
+  schedule();
+  tick();
+  assert.deepEqual([delays(), ticks], [[], 0]);
+  document.hidden = false;
+  document.listeners.visibilitychange();
+  assert.deepEqual([calls.length, ticks], [5, 1]);
+  await reply(4);
+  assert.deepEqual(delays(), [1000]);
+  document.hidden = true;
+  document.listeners.visibilitychange();
+  assert.deepEqual(delays(), []);
+  disposed = true;
+  document.hidden = false;
+  document.listeners.visibilitychange();
+  assert.deepEqual([calls.length, ticks], [5, 1]);
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for monitor scope verification")
+    def test_monitor_keeps_its_conversation_when_the_host_sends_no_id(self):
+        self.assertLess(MONITOR.stat().st_size, 220 * 1024)
+        self.bridge_fixture("""
+async function main() {
+  reset();
+  const space = "com.google.antigravity/";
+  for (const key of ["conversationId", "cascadeId"]) {
+    for (const source of [{[key]: "direct"}, {[space + key]: "direct"}, {[space + "context"]: {[key]: "direct"}}]) {
+      hostConversationId = "";
+      hostConversation(source);
+      assert.equal(hostConversationId, "direct", JSON.stringify(source));
+    }
+  }
+  hostConversation({conversationId: "conversation", cascadeId: "cascade"});
+  assert.equal(hostConversationId, "conversation");
+  hostConversation({conversationId: "", cascadeId: "cascade"});
+  assert.equal(hostConversationId, "cascade");
+  for (const source of [undefined, null, {}, {conversationId: 7}, {cascadeId: null}]) hostConversation(source);
+  assert.equal(hostConversationId, "cascade");
+  hostConversation({conversationId: ""});
+  assert.equal(hostConversationId, "");
+
+  // A pane opened without arguments never locks onto the conversation the server guessed from disk.
+  start();
+  notify("tool-input", {arguments: {}});
+  notify("tool-result", {structuredContent: {tasks: [], active_conversation_id: "guessed"}});
+  await reply(0, {tasks: [], active_conversation_id: "guessed"});
+  refresh();
+  assert.equal(hostConversationId, "");
+  assert.equal(calls.some(item => "conversation_id" in item.args), false);
+
+  // Over Remote SSH the host context has no ID, so the tool call that opened the pane names its conversation.
+  start();
+  assert.deepEqual(calls[0].args, {limit: 200, view: "tasks", surface: "conversation"});
+  notify("tool-input", {arguments: {conversation_id: "../other"}});
+  notify("tool-input", {arguments: {conversation_id: 7}});
+  assert.deepEqual([hostConversationId, generation, refreshQueued], ["", 0, false]);
+  notify("tool-input", {arguments: {conversation_id: "conv-a"}});
+  assert.deepEqual([hostConversationId, generation, refreshQueued], ["conv-a", 1, true]);
+  notify("tool-result", {structuredContent: {tasks: [], active_conversation_id: "conv-a"}});
+  // The reply fetched before the ID was known describes another session and is dropped.
+  await reply(0, {tasks: [], active_conversation_id: "guessed"});
+  assert.deepEqual(snapshots.map(data => data.active_conversation_id), ["conv-a"]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].args.conversation_id, "conv-a");
+  await reply(1, {tasks: [], active_conversation_id: "conv-a"});
+
+  notify("host-context-changed", {theme: "dark"});
+  notify("host-context-changed", {conversationId: ""});
+  assert.equal(hostConversationId, "conv-a");
+  assert.equal(calls.length, 2);
+  notify("host-context-changed", {cascadeId: "conv-b"});
+  assert.equal(calls[2].args.conversation_id, "conv-b");
+  await reply(2);
+  notify("host-context-changed", {conversationId: ""});
+  assert.equal(calls[3].args.conversation_id, "conv-a");
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for monitor rendering verification")
+    def test_monitor_pond_draws_a_swarm_without_workers(self):
+        script, = self.document.scripts
+        code = "\n".join(script[script.index(start):script.index(end)] for start, end in (
+            ("function pondLayout(", "function graphSvg("), ("const pondSlots = ", "let labelMeasure;"),
+        ))
+        harness = """
+const assert = require("node:assert/strict");
+function svgElement(tag, attrs = {}, text = "") {
+  return {tag, attrs, text, children: [], style: {}, append(...children) { this.children.push(...children); }};
+}
+const graphSvg = (width, height) => svgElement("svg", {width, height});
+const swanState = agent => agent.state;
+const labels = [];
+const svgControl = (el, label) => labels.push(label);
+const labelWidth = label => label.length * 6, clipLabel = label => label, pondSwanLabel = agent => agent.name;
+function selectTrack() {}
+function pondScene() {}
+function drawMessageArc() {}
+function patchKeyed() {}
+function positionSwan() {}
+function pressed() {}
+const selectedTrack = "", replaySeq = null;
+function draw(width, tracks) {
+  let svg;
+  const layer = {children: []};
+  labels.length = 0;
+  drawPond({children: [null, {}], firstElementChild: {replaceWith(next) { svg = next; }}, lastElementChild: layer}, width, tracks, []);
+  const seen = [];
+  (function walk(el) {
+    seen.push(el.text, ...Object.values(el.attrs).map(String));
+    el.children.forEach(walk);
+  })(svg);
+  for (const value of seen) assert.doesNotMatch(value, /NaN|Infinity|undefined/, value);
+  return seen;
+}
+"""
+        assertions = """
+const lead = {agent_id: "lead", name: "coordinator", state: "waiting"};
+const worker = {agent_id: "worker", name: "builder", state: "landed"};
+for (const width of [96, 160, 208, 320, 520, 900]) {
+  const {coves, height} = pondLayout(width, []);
+  assert.equal(coves.length, 1);
+  for (const value of [height, ...["x", "y", "w", "h"].map(key => coves[0][key])]) assert.ok(Number.isFinite(value), width);
+  assert.deepEqual(pondFlock(coves[0], {id: "coordinator", agents: []}, 2), []);
+  for (const agents of [[], [lead]]) {
+    const seen = draw(width, [{id: "coordinator", title: "Lead", agents}]);
+    assert.deepEqual(labels, ["Lead"]);
+    assert.equal(seen.some(value => value.includes("0/0")), false);
+  }
+}
+const seen = draw(520, [{id: "coordinator", title: "Lead", agents: [lead]}, {id: "claude", title: "Claude", agents: [worker]},
+  {id: "thread:1", title: "Planned", agents: []}]);
+assert.deepEqual(labels, ["Lead, 1 of 1 complete", "Claude, 1 of 1 complete", "Planned"]);
+assert.equal(seen.filter(value => value === "· 1/1").length, 2);
+"""
+        result = run_node_fixture(harness + code + assertions)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for JavaScript syntax verification")
     def test_inline_javascript_syntax(self):
         script, = self.document.scripts

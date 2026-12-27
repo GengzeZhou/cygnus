@@ -317,9 +317,8 @@ code, pre { font-size: .94em; } pre { white-space: pre-wrap; overflow-wrap: anyw
 #analytics .kpis > div { background: var(--surface); } .export-hint { color: var(--muted); margin-top: 14px; overflow-wrap: anywhere; font-size: 11.5px; }
 .analytics-toolbar { margin: 12px 0 8px; }
 .provider-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px; margin: 8px 0 10px; }
-.provider-breakdown-card { min-width: 0; padding: 12px 14px 14px; background: var(--surface); border: 1px solid var(--border); border-top-color: var(--provider); border-radius: 11px; }
+.provider-breakdown-card { container-type: inline-size; min-width: 0; padding: 12px 14px 14px; background: var(--surface); border: 1px solid var(--border); border-top-color: var(--provider); border-radius: 11px; }
 .provider-breakdown-card .row { justify-content: space-between; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.provider-breakdown-card { container-type: inline-size; }
 .provider-breakdown-card dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin-top: 12px; }
 @container (width >= 350px) { .provider-breakdown-card dl { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .provider-breakdown-card dt { color: var(--secondary); font-size: 11px; white-space: nowrap; }
@@ -564,16 +563,16 @@ code, pre { font-size: .94em; } pre { white-space: pre-wrap; overflow-wrap: anyw
   <header class="masthead">
     <div class="brand">
       <svg class="mark" aria-hidden="true" viewBox="0 0 24 24" shape-rendering="crispEdges">
-        <path fill="#162238" d="M5 7h7v1h-7zM4 8h1v1h-1zM11 8h1v1h-1zM3 9h2v1h-2zM6 9h1v1h-1zM11 9h1v1h-1zM2 10h1v1h-1zM10 10h1v1h-1zM2 11h1v1h-1zM5 11h2v1h-2zM10 11h1v1h-1zM3 12h4v1h-4zM10 12h1v1h-1zM20 12h2v1h-2zM6 13h1v1h-1zM10 13h1v1h-1zM18 13h2v1h-2zM21 13h1v1h-1zM5 14h1v1h-1zM9 14h1v1h-1zM15 14h3v1h-3zM21 14h1v1h-1zM5 15h1v1h-1zM9 15h4v1h-4zM20 15h1v1h-1zM4 16h1v1h-1zM19 16h1v1h-1zM4 17h1v1h-1zM19 17h1v1h-1zM4 18h1v1h-1zM18 18h1v1h-1zM5 19h1v1h-1zM17 19h1v1h-1zM6 20h2v1h-2zM15 20h2v1h-2zM8 21h7v1h-7z"/>
-        <path fill="#FFFFFF" d="M5 8h5v1h-5zM5 9h1v1h-1zM7 9h3v1h-3zM5 10h3v1h-3zM7 11h2v1h-2zM7 12h2v1h-2zM7 13h2v1h-2zM20 13h1v1h-1zM6 14h2v1h-2zM18 14h2v1h-2zM6 15h2v1h-2zM13 15h5v1h-5zM5 16h2v1h-2zM9 16h8v1h-8zM5 17h1v1h-1zM10 17h5v1h-5zM12 18h1v1h-1z"/>
-        <path fill="#F6F8FC" d="M10 8h1v1h-1zM10 9h1v1h-1zM8 10h2v1h-2zM9 11h1v1h-1zM9 12h1v1h-1zM9 13h1v1h-1zM8 14h1v1h-1zM20 14h1v1h-1zM8 15h1v1h-1zM18 15h2v1h-2zM7 16h2v1h-2zM17 16h2v1h-2zM6 17h4v1h-4zM16 17h2v1h-2zM5 18h1v1h-1zM8 18h4v1h-4zM10 19h5v1h-5z"/>
-        <path fill="#CFE8F7" d="M18 17h1v1h-1zM6 18h2v1h-2zM16 18h2v1h-2zM6 19h4v1h-4zM15 19h2v1h-2zM8 20h7v1h-7z"/>
-        <path fill="#FF8A3D" d="M3 10h2v1h-2zM3 11h2v1h-2z"/>
-        <path fill="#FFE9A6" d="M8 2h1v1h-1zM5 3h1v1h-1zM11 3h1v1h-1zM7 4h1v1h-1zM9 4h1v1h-1zM19 4h1v1h-1zM19 5h1v1h-1z"/>
-        <path fill="#F7CE5B" d="M8 3h1v1h-1zM5 4h1v1h-1zM8 4h1v1h-1zM11 4h1v1h-1zM20 4h1v1h-1zM5 5h7v1h-7zM18 5h1v1h-1zM20 5h2v1h-2zM19 6h2v1h-2z"/>
-        <path fill="#C98A2B" d="M6 6h5v1h-5z"/>
-        <path fill="#2DD4BF" d="M15 17h1v1h-1zM13 18h2v1h-2z"/>
-        <path fill="#F4A261" d="M15 18h1v1h-1z"/>
+        <path fill="#162238" d="M5 7h7v1H5M4 8h1v1H4M11 8h1v2h-1M3 9h2v1H3M6 9h1v1H6M2 10h1v2H2M10 10h1v4h-1M5 11h2v1H5M3 12h4v1H3M20 12h2v1h-2M6 13h1v1H6M18 13h2v1h-2M21 13h1v2h-1M5 14h1v2H5M9 14h1v1H9M15 14h3v1h-3M9 15h4v1H9M20 15h1v1h-1M4 16h1v3H4M19 16h1v2h-1M18 18h1v1h-1M5 19h1v1H5M17 19h1v1h-1M6 20h2v1H6M15 20h2v1h-2M8 21h7v1H8"/>
+        <path fill="#FFF" d="M5 8h5v1H5M5 9h1v1H5M7 9h3v1H7M5 10h3v1H5M7 11h2v3H7M20 13h1v1h-1M6 14h2v2H6M18 14h2v1h-2M13 15h5v1h-5M5 16h2v1H5M9 16h8v1H9M5 17h1v1H5M10 17h5v1h-5M12 18h1v1h-1"/>
+        <path fill="#F6F8FC" d="M10 8h1v2h-1M8 10h2v1H8M9 11h1v3H9M8 14h1v2H8M20 14h1v1h-1M18 15h2v1h-2M7 16h2v1H7M17 16h2v1h-2M6 17h4v1H6M16 17h2v1h-2M5 18h1v1H5M8 18h4v1H8M10 19h5v1h-5"/>
+        <path fill="#CFE8F7" d="M18 17h1v1h-1M6 18h2v1H6M16 18h2v1h-2M6 19h4v1H6M15 19h2v1h-2M8 20h7v1H8"/>
+        <path fill="#FF8A3D" d="M3 10h2v2H3"/>
+        <path fill="#FFE9A6" d="M8 2h1v1H8M5 3h1v1H5M11 3h1v1h-1M7 4h1v1H7M9 4h1v1H9M19 4h1v2h-1"/>
+        <path fill="#F7CE5B" d="M8 3h1v2H8M5 4h1v1H5M11 4h1v1h-1M20 4h1v1h-1M5 5h7v1H5M18 5h1v1h-1M20 5h2v1h-2M19 6h2v1h-2"/>
+        <path fill="#C98A2B" d="M6 6h5v1H6"/>
+        <path fill="#2DD4BF" d="M15 17h1v1h-1M13 18h2v1h-2"/>
+        <path fill="#F4A261" d="M15 18h1v1h-1"/>
       </svg>
       <h1>Cygnus</h1><span id="preview" class="pill" hidden>Preview</span>
     </div>
@@ -749,6 +748,7 @@ let hostCanMessage = false;
 const surface = () => hostCanMessage ? "conversation" : "global";
 let activeConversationId = null;
 let hostConversationId = "";
+let inputConversationId = "";
 let swarmPinned = false;
 let archivedSwarms = [];
 let memberClockAt = 0;
@@ -762,6 +762,7 @@ let tickTimer;
 let resizeObserver;
 let refreshInFlight = false;
 let refreshQueued = false;
+let inFlightKey = "";
 let generation = 0;
 let receivedResult = false;
 
@@ -786,9 +787,11 @@ function call(name, args) {
 }
 
 function hostConversation(source) {
-  const id = source?.conversationId ?? source?.["com.google.antigravity/conversationId"] ??
-    source?.["com.google.antigravity/context"]?.conversationId;
-  if (typeof id === "string") hostConversationId = id;
+  const space = "com.google.antigravity/";
+  const ids = ["conversationId", "cascadeId"].flatMap(key => [source?.[key], source?.[space + key], source?.[space + "context"]?.[key]])
+    .filter(id => typeof id === "string");
+  // Remote SSH hosts send no ID, so keep the one this pane's tool call named.
+  if (ids.length) hostConversationId = ids.find(Boolean) || inputConversationId;
 }
 
 function hostContext(context) {
@@ -926,7 +929,7 @@ function setSnapshot(data, {detailOnly = false} = {}) {
 
 function schedule() {
   clearTimeout(pollTimer);
-  if (ready && !preview && !disposed && !refreshInFlight) {
+  if (ready && !preview && !disposed && !refreshInFlight && !document.hidden) {
     const taskInterval = count > 0 || live(selectedTask()) ? 1000 : 8000;
     pollTimer = setTimeout(refresh, selectedSwarm?.active || live(selectedSession()) ? 1000 : taskInterval);
   }
@@ -952,19 +955,22 @@ async function refresh() {
     return;
   }
   if (!ready || disposed) return;
-  if (refreshInFlight) { refreshQueued = true; return; }
+  const args = memberSelection ? {limit: 0, swarm_member: memberSelection.name, include_detail: true} :
+    selected ? {limit: 0, task_id: selected, include_detail: true} : {limit: 200};
+  args.view = homeView === "accounts" ? "tasks" : homeView;
+  args.surface = surface();
+  if (hostConversationId) args.conversation_id = hostConversationId;
+  const id = memberSelection ? memberSelection.swarmId || swarmId : (swarmPinned || !hostCanMessage) && swarmId;
+  if (id) args.swarm_id = id;
+  const requestGeneration = generation, key = JSON.stringify([generation, args]);
+  // An identical request in flight already covers this one.
+  if (refreshInFlight) { refreshQueued ||= key !== inFlightKey; return; }
   clearTimeout(pollTimer);
   refreshInFlight = true;
-  const requestGeneration = generation;
+  inFlightKey = key;
   try {
-    const args = memberSelection ? {limit: 0, swarm_member: memberSelection.name, include_detail: true} :
-      selected ? {limit: 0, task_id: selected, include_detail: true} : {limit: 200};
-    args.view = homeView === "accounts" ? "tasks" : homeView;
-    args.surface = surface();
-    if (hostConversationId) args.conversation_id = hostConversationId;
-    const id = memberSelection ? memberSelection.swarmId || swarmId : (swarmPinned || !hostCanMessage) && swarmId;
-    if (id) args.swarm_id = id;
     const result = await call("cygnus_monitor", args);
+    inFlightKey = "";
     if (disposed || requestGeneration !== generation) return;
     const data = toolPayload(result);
     if (!memberSelection) missingSelected = !!selected && !data?.selected_task;
@@ -976,12 +982,9 @@ async function refresh() {
     if (!disposed && requestGeneration === generation) showNotice(`Monitor update failed. ${error.message}`);
   } finally {
     refreshInFlight = false;
-    if (refreshQueued && !disposed) {
-      refreshQueued = false;
-      refresh();
-    } else {
-      schedule();
-    }
+    inFlightKey = "";
+    if (refreshQueued && !disposed) { refreshQueued = false; refresh(); }
+    else schedule();
   }
 }
 
@@ -1243,6 +1246,7 @@ function clockFor(task, base) {
   return el;
 }
 function tick() {
+  if (document.hidden) return;
   updateQuotaCountdowns();
   for (const el of document.querySelectorAll("[data-clock]")) {
     const s = Math.max(0, Math.floor(Number(el.dataset.clock) + performance.now() / 1000));
@@ -1279,7 +1283,7 @@ function switchView(next, id = "", member = null) {
   detailState = {round: null, raw: false, filter: "All", opened: new Set()};
   render();
   if (next === "detail") {
-    byId("back")?.focus({preventScroll: true});
+    focusOn(byId("back"));
   } else if (previous) {
     window.scrollTo(0, listScroll);
     const card = [...tasksView.querySelectorAll(".task-card")].find(el => el.dataset.task === previous && el.offsetWidth);
@@ -1312,7 +1316,7 @@ function cancelButton(task, compact) {
     const label = confirm ? "Confirm" : compact ? "Cancel" : "Cancel task";
     if (b.textContent !== label) {
       b.textContent = label;
-      b.setAttribute("aria-label", confirm ? "Confirm cancel" : "Cancel task");
+      aria(b, confirm ? "Confirm cancel" : "Cancel task");
     }
     b.classList.toggle("confirm", confirm);
     b.disabled = cancelling === task.task_id;
@@ -1376,7 +1380,7 @@ function feedbackForm(task, full = false) {
   const draft = feedbackDrafts.get(id) || feedback;
   let rating = draft.rating;
   const form = node("form", "feedback-form");
-  form.setAttribute("aria-label", "Evaluation for " + (task.task_title || id));
+  aria(form, "Evaluation for " + (task.task_title || id));
   form.addEventListener("click", event => event.stopPropagation());
   if (!full) form.addEventListener("keydown", event => {
     if (event.key === "Escape" && confirmTask) { clearConfirm(); render(); }
@@ -1384,11 +1388,10 @@ function feedbackForm(task, full = false) {
   });
   const top = node("div", "feedback-row");
   const stars = node("div", "stars");
-  stars.setAttribute("role", "group");
-  stars.setAttribute("aria-label", "Rating");
+  aria(stars, "Rating", "group");
   const label = node("span", "muted");
   const verdict = node("select");
-  verdict.setAttribute("aria-label", "Verdict");
+  aria(verdict, "Verdict");
   verdict.add(new Option("Undecided", ""));
   for (const v of feedbackVerdicts) verdict.add(new Option(cap(v), v));
   verdict.value = draft.verdict || "";
@@ -1399,7 +1402,7 @@ function feedbackForm(task, full = false) {
   const bottom = node("div", "feedback-row");
   const notes = node("input");
   notes.placeholder = full ? "Evaluation notes…" : "Quick note…";
-  notes.setAttribute("aria-label", "Feedback note");
+  aria(notes, "Feedback note");
   notes.value = draft.notes || "";
   const save = node("button", "save");
   save.type = "submit";
@@ -1437,7 +1440,7 @@ function feedbackForm(task, full = false) {
   for (let n = 1; n <= 5; n++) {
     const star = button("", () => { rating = n; edit(); }, "star");
     star.dataset.rating = n;
-    star.setAttribute("aria-label", n + " of 5 stars");
+    aria(star, n + " of 5 stars");
     stars.append(star);
   }
   notes.addEventListener("input", edit);
@@ -1549,7 +1552,7 @@ function taskCard(task, card) {
     });
     card.append(feedbackForm(task));
   }
-  card.setAttribute("aria-label", "Open session " + (task.task_title || id));
+  aria(card, "Open session " + (task.task_title || id));
   const header = node("div", "title-row");
   const name = node("h3", "", task.task_title || id);
   const identity = node("div", "task-identity");
@@ -1891,13 +1894,13 @@ function runtimePanel(task, rt) {
 }
 function loading(section, label) {
   const skeleton = node("div", "skeleton");
-  skeleton.setAttribute("role", "status"); skeleton.setAttribute("aria-label", "Loading " + label);
+  aria(skeleton, "Loading " + label, "status");
   section.append(skeleton);
   return section;
 }
 function choiceGroup(label, values, current, choose) {
   const group = node("div", "group small-group");
-  group.setAttribute("role", "group"); group.setAttribute("aria-label", label);
+  aria(group, label, "group");
   for (const [key, text] of values) {
     const b = button(text, () => choose(key));
     pressed(b, key === current); b.dataset.focus = label + key;
@@ -1916,7 +1919,7 @@ async function copyText(text) {
     const input = node("textarea");
     input.style.position = "fixed"; input.style.opacity = "0"; input.value = text;
     document.body.append(input); input.select();
-    const ok = document.execCommand("copy"); input.remove(); active?.focus({preventScroll: true});
+    const ok = document.execCommand("copy"); input.remove(); focusOn(active);
     if (!ok) throw new Error("Copy unavailable in this host.");
   }
 }
@@ -1930,7 +1933,7 @@ function fullViewButton(kind) {
   b.prepend(icon("maximize", 13));
   b.id = "expand-" + kind;
   b.dataset.focus = b.id;
-  b.setAttribute("aria-label", "Open " + label + " in full view");
+  aria(b, "Open " + label + " in full view");
   b.setAttribute("aria-haspopup", "dialog");
   return b;
 }
@@ -1984,29 +1987,29 @@ function streamRow(item, key) {
     const text = item.title + (meta.usage ? " · " + number(meta.usage.total_tokens) + " tokens" : "");
     return node("div", "milestone", text);
   }
-  const collapsible = ["command", "reasoning"].includes(item.kind);
+  const command = item.kind === "command", collapsible = command || item.kind === "reasoning";
   const row = node(collapsible ? "details" : "article", "event " + (["report", "error"].includes(item.kind) ? item.kind : ""));
   const heading = node("div", "stream-heading");
   let symbol = activityIcons[item.kind] || "layers";
-  if (item.kind === "command" && item.status === "completed") symbol = "check";
-  if (item.kind === "command" && item.status === "failed") symbol = "alert";
+  if (command && item.status === "completed") symbol = "check";
+  if (command && item.status === "failed") symbol = "alert";
   const glyph = icon(symbol, 14);
   glyph.classList.add("stream-icon", item.kind);
-  if (item.kind === "command") glyph.classList.add("command-" + item.status);
-  const title = node("strong", item.kind === "command" ? "mono command-title" : "", item.title);
-  if (item.kind === "command") title.title = item.title;
+  if (command) glyph.classList.add("command-" + item.status);
+  const title = node("strong", command ? "mono command-title" : "", item.title);
+  if (command) title.title = item.title;
   heading.append(glyph, title);
   if (item.kind === "report") heading.append(statusBadge(meta.status));
-  if (item.kind === "command" && item.status === "running") heading.prepend(node("i", "dot running"));
+  if (command && item.status === "running") heading.prepend(node("i", "dot running"));
   if (item.ts) heading.append(node("time", "", localTime(item.ts)));
-  if (item.kind === "command" && item.status === "failed")
+  if (command && item.status === "failed")
     heading.append(node("span", "pill failed exit-code", "rc=" + (meta.exit_code ?? "—")));
   if (collapsible) {
     const summary = node("summary"); summary.append(heading); row.append(summary);
     summary.dataset.focus = key;
     rememberOpen(row, key);
   } else row.append(heading);
-  if (item.kind === "command") {
+  if (command) {
     row.append(node("pre", "output", meta.command || item.title));
     if (item.body) row.append(node("pre", "output", item.body));
     if (meta.output_truncated) row.append(node("small", "muted", "Output truncated"));
@@ -2120,7 +2123,7 @@ function detailSection(id, dependencies, build, parent = detailView) {
   const key = JSON.stringify(dependencies);
   const old = byId(id);
   if (old && sectionKeys.get(id) === key) return old;
-  const focusKey = old?.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  const focusKey = focusIn(old);
   const scrollable = ".prompt-surface, .stream-viewport";
   const viewport = parent.id === "sub-body" ? parent : old?.querySelector(scrollable);
   const scrollTop = viewport?.scrollTop;
@@ -2141,7 +2144,7 @@ function detailSection(id, dependencies, build, parent = detailView) {
       if (row) scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchorTop;
     }
   }
-  if (focusKey) [...el.querySelectorAll("[data-focus]")].find(n => n.dataset.focus === focusKey)?.focus({preventScroll: true});
+  if (focusKey) focusOn([...el.querySelectorAll("[data-focus]")].find(n => n.dataset.focus === focusKey));
   return el;
 }
 function subHeader(task) {
@@ -2174,7 +2177,7 @@ function setSubView(next) {
     for (const el of detailView.querySelectorAll("[data-open-key]")) el.open = detailState.opened.has(el.dataset.openKey);
   }
   render();
-  (next ? byId("back-sub") : byId("expand-" + previous))?.focus({preventScroll: true});
+  focusOn(next ? byId("back-sub") : byId("expand-" + previous));
 }
 function renderDetail(task) {
   const promptKey = [detail?.prompts, detailState.round, detailState.raw];
@@ -2277,16 +2280,22 @@ function focusKey(control, key) {
   control.dataset.focus = key;
   return control;
 }
+function aria(el, label, role) {
+  el.setAttribute("aria-label", label);
+  if (role) el.setAttribute("role", role);
+}
+function focusOn(el) { el?.focus({preventScroll: true}); }
+function focusIn(el) { return el?.contains(document.activeElement) ? document.activeElement.dataset.focus : null; }
 function restoreFocus(container, key) {
-  if (key) [...container.querySelectorAll("[data-focus]")]
-    .find(item => item.dataset.focus === key && item.getClientRects().length)?.focus({preventScroll: true});
+  if (key) focusOn([...container.querySelectorAll("[data-focus]")]
+    .find(item => item.dataset.focus === key && item.getClientRects().length));
 }
 const studioKeys = new Map();
 function studioSection(id, deps, build) {
   const key = JSON.stringify(deps);
   if (studioKeys.get(id) === key) return;
   const el = byId(id);
-  const focus = el.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  const focus = focusIn(el);
   const {scrollTop, scrollLeft} = el;
   el.replaceChildren(...[build()].flat());
   el.scrollTop = scrollTop;
@@ -2320,7 +2329,7 @@ function renderStudioBar(swarm, agents) {
       studioMode, value => { studioMode = value; stopReplay(); renderStudio(); }));
     if (allSwarms.length > 1) {
       const picker = focusKey(node("select", "swarm-select"), "swarm-picker");
-      picker.setAttribute("aria-label", "Choose swarm");
+      aria(picker, "Choose swarm");
       picker.title = swarm.title;
       const groups = ["Past swarms", "Active sessions"].map(label => Object.assign(node("optgroup"), {label}));
       for (const item of allSwarms) groups[+!!item.active].append(new Option(swarmLabel(item), item.swarm_id));
@@ -2349,8 +2358,7 @@ function renderStudioBar(swarm, agents) {
       labels.push(providerName(provider) + " " + number(count));
       mix.append(segment);
     }
-    mix.setAttribute("role", "img");
-    mix.setAttribute("aria-label", labels.join(", ") || "No token usage recorded");
+    aria(mix, labels.join(", ") || "No token usage recorded", "img");
     usage.append(mix);
     return [layout, el("div", "studio-stats", swarm.swarm_kind === "cygnus" && node("span", "pill", "Cygnus"),
       status, node("span", "pill", agents.length + " agents"), posts, usage)];
@@ -2370,9 +2378,8 @@ function svgElement(tag, attrs = {}, text) {
   return el;
 }
 function svgControl(el, label, key, action) {
-  el.setAttribute("role", "button");
   el.setAttribute("tabindex", "0");
-  el.setAttribute("aria-label", label);
+  aria(el, label, "button");
   el.dataset.focus = key;
   el.addEventListener("click", action);
   el.addEventListener("keydown", event => {
@@ -2584,7 +2591,7 @@ function pondLayout(width, slots) {
   const leadW = Math.max(112, Math.min(136, Math.round(width * .2)));
   const weight = i => 1 + .42 * (slots[i] - 1);
   const unit = row => (avail - gap * (row.length - 1) - (row.includes(-1) ? leadW : 0)) /
-    row.reduce((sum, i) => sum + (i < 0 ? 0 : weight(i)), 0);
+    (row.reduce((sum, i) => sum + (i < 0 ? 0 : weight(i)), 0) || 1);
   const fits = row => unit(row) >= 132;
   const all = slots.map((_, i) => i);
   let rows = [all.length > 1 ? [0, -1, ...all.slice(1)] : [-1, ...all]];
@@ -2695,7 +2702,7 @@ function renderReplay(post) {
   const playLabel = replayTimer ? "Pause replay" : "Play replay";
   play.textContent = replayTimer ? "Ⅱ" : "▶";
   play.title = playLabel;
-  play.setAttribute("aria-label", playLabel);
+  aria(play, playLabel);
   play.disabled = max <= min;
   const isLive = replaySeq === null;
   pressed(byId("replay-live"), isLive);
@@ -2861,11 +2868,12 @@ function pondSwanLabel(agent, width) {
   return /^@?[.…]*$/.test(clipped) ? "Swan" : clipped;
 }
 
-// A cove shows up to three slots. Four or more members become two swans and a "+N" chip, so a
-// chip always stands for at least two hidden swans and never replaces a single one.
+// A cove shows up to three slots. Four or more members become two swans and a "+N" chip,
+// so a chip always stands for at least two hidden swans.
 const pondSlots = track => Math.max(1, Math.min(3, track.agents.length));
 function pondFlock({x, y, w}, track, scale) {
   const {agents} = track;
+  if (!agents.length) return [];
   const shown = agents.length > 3 ? 2 : agents.length, slots = pondSlots(track);
   const reach = 12 * scale + 4, free = Math.min(150, w - 24);
   const pair = 2 * Math.min(.28 * w - 6, .44 * w - reach), side = 2 * Math.min(.205 * w - 6, .295 * w - reach);
@@ -2882,8 +2890,7 @@ function pondFlock({x, y, w}, track, scale) {
 function drawPond(stage, width, tracks, links) {
   const {coves, height} = pondLayout(width, tracks.slice(1).map(pondSlots));
   const svg = graphSvg(width, height, "Pond tracks");
-  const wakes = svgElement("g", {"pointer-events": "none", "aria-hidden": "true"});
-  const arcs = svgElement("g", {"pointer-events": "none", "aria-hidden": "true"});
+  const [wakes, arcs] = [0, 0].map(() => svgElement("g", {"pointer-events": "none", "aria-hidden": "true"}));
   svg.append(wakes);
   const swans = [], blocks = [], rings = [];
   const positions = new Map();
@@ -2897,15 +2904,16 @@ function drawPond(stage, width, tracks, links) {
     const hub = i === 0;
     const roster = hub ? workers : members;
     const done = roster.filter(agent => swanState(agent) === "landed").length, total = roster.length;
-    const tone = hub ? "hub" : done && done === total ? "landed" :
+    const full = done && done === total;
+    const tone = hub ? "hub" : full ? "landed" :
       roster.some(agent => swanState(agent) === "working") ? "working" : total ? "waiting" : "";
     // Flocks swim on open water: a shoal ellipse takes clicks and a signpost pill floats above it.
     const group = svgElement("g", {class: "pond-group " + tone, "aria-pressed": selectedTrack === track.id});
-    svgControl(group, `${track.title}, ${done} of ${total} complete`, "track:" + track.id, () => selectTrack(track.id));
+    svgControl(group, track.title + (total ? `, ${done} of ${total} complete` : ""), "track:" + track.id, () => selectTrack(track.id));
     group.append(svgElement("title", {}, track.title),
       svgElement("ellipse", {cx: x, cy: y + 12, rx: w / 2, ry: h * .36, class: "pond-cove"}));
-    const count = `· ${done}/${total}`;
-    const suffixW = labelWidth(count, "500 10.5px") + 5;
+    const count = total ? `· ${done}/${total}` : "";
+    const suffixW = total && labelWidth(count, "500 10.5px") + 5;
     const budget = w - 37 - suffixW;
     const size = [11.5, 11, 10.5].find(size => labelWidth(track.title, `640 ${size}px`) <= budget) || 10;
     const font = `640 ${size}px`;
@@ -2915,7 +2923,6 @@ function drawPond(stage, width, tracks, links) {
     const heading = svgElement("text", {x: left + 21, y: headerY + 4, class: "cell-title"}, title);
     heading.style.fontSize = size + "px";
     heading.append(svgElement("tspan", {class: "cell-count", dx: 4}, count));
-    const full = done && done === total;
     const pie = svgElement("g", {class: "pond-pie" + (full ? " full" : ""), transform: `translate(${left + 10.5} ${headerY})`});
     pie.append(svgElement("circle", {r: 6}));
     if (full) pie.append(svgElement("path", {d: "M-2.8 .2-.9 2.2 3-2"}));
@@ -2961,7 +2968,7 @@ function drawPond(stage, width, tracks, links) {
         entry.agent ? "pond-swan" : "pond-swan pond-more"), "swan:" + entry.id);
       control.title = entry.agent ? (entry.agent.handle || entry.agent.name) + " · " + entry.agent.status_label :
         "Show all " + entry.track.title + " members";
-      control.setAttribute("aria-label", entry.agent ? "Inspect " + control.title : control.title);
+      aria(control, entry.agent ? "Inspect " + control.title : control.title);
       if (entry.agent) {
         const swan = swanSprite(entry.agent, entry.scale);
         swan.classList.add("swan-node");
@@ -3178,7 +3185,7 @@ function renderGraph() {
     tracks.map(t => [t.id, t.title, t.agents.map(a => a.agent_id)]), links, post?.seq]);
   if (key === graphRenderKey) return;
   graphRenderKey = key;
-  const focus = viewport.contains(document.activeElement) ? document.activeElement.dataset.focus : "";
+  const focus = focusIn(viewport);
   let stage = viewport.firstElementChild;
   if (!stage) {
     stage = node("div", "graph-stage");
@@ -3194,7 +3201,7 @@ function renderGraph() {
 
 function patchKeyed(container, items, keyFor, dataFor, build) {
   const old = new Map([...container.children].map(child => [child.dataset.key, child]));
-  const active = container.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  const active = focusIn(container);
   let next = container.firstElementChild;
   for (const item of items) {
     const key = String(keyFor(item));
@@ -3218,7 +3225,7 @@ function patchKeyed(container, items, keyFor, dataFor, build) {
 
 function swarmCard(agent, head) {
   const inspect = focusKey(button("Inspect →", () => openAgent(agent), "swarm-inspect"), "card:" + agent.agent_id);
-  inspect.setAttribute("aria-label", "Inspect " + agent.handle);
+  aria(inspect, "Inspect " + agent.handle);
   inspect.setAttribute("aria-haspopup", "dialog");
   const identity = el("div", "swarm-identity", node("h3", "", agent.kind === "codex" ? agent.display_name : agent.handle),
     agent.kind === "codex" && node("small", "mono muted", agent.name));
@@ -3343,7 +3350,7 @@ function boardCard(post, providers, {details = false, replies = []} = {}) {
     thread.append(node("small", "muted", "Referenced by"));
     for (const seq of replies) {
       const chip = focusKey(button("#" + seq, () => jumpToPost(seq), "board-seq"), "reply:" + seq);
-      chip.setAttribute("aria-label", "Read reply #" + seq);
+      aria(chip, "Read reply #" + seq);
       thread.append(chip);
     }
     article.append(thread);
@@ -3364,7 +3371,7 @@ function jumpToPost(seq) {
   renderStudio();
   if (post.kind === "brief") byId("board-briefs").open = true;
   const target = byId("board-seq-" + seq);
-  target?.focus({preventScroll: true});
+  focusOn(target);
   target?.scrollIntoView({behavior: reduceMotion.matches ? "auto" : "smooth", block: "nearest"});
   clearTimeout(highlightTimer);
   highlightTimer = setTimeout(() => {
@@ -3438,9 +3445,9 @@ function renderComposer(swarm) {
     mount.dataset.swarm = swarm.swarm_id;
     const form = node("form", "board-composer");
     const to = node("select");
-    to.setAttribute("aria-label", "Mention target");
+    aria(to, "Mention target");
     const input = node("input");
-    input.setAttribute("aria-label", "Swarm message");
+    aria(input, "Swarm message");
     input.placeholder = "Message the coordinator";
     input.required = true;
     const send = node("button", "", "Send to Swarm");
@@ -3511,7 +3518,7 @@ function renderStudio() {
       }
       if (pastDone.length) {
         const picker = focusKey(node("select", "swarm-select"), "past-swarms");
-        picker.setAttribute("aria-label", "Inspect past swarm");
+        aria(picker, "Inspect past swarm");
         picker.add(new Option(`Past swarms (${pastDone.length})`, ""));
         for (const item of pastDone) picker.add(new Option(swarmLabel(item), item.swarm_id));
         picker.addEventListener("change", () => {
@@ -3545,9 +3552,10 @@ function renderStudio() {
   if (studioMode === "split") renderGraph();
   if (studioMode !== "comms") {
     const wallAgents = studioMode === "split" && graphMode === "pond" && trackAgents.length ? trackAgents : graphAgents;
-    byId("wall-count").textContent = wallAgents.length + " agents";
-    patchKeyed(byId("swarm-wall"), wallAgents, agent => agent.agent_id, agent => [agent, swarm.board_head, agentTokens(agent)], a => swarmCard(a, swarm.board_head));
-    for (const card of byId("swarm-wall").children) {
+    byId("wall-count").textContent = wallAgents.length ? wallAgents.length + " agents" : "No agents yet";
+    const wall = byId("swarm-wall");
+    patchKeyed(wall, wallAgents, agent => agent.agent_id, agent => [agent, swarm.board_head, agentTokens(agent)], a => swarmCard(a, swarm.board_head));
+    for (const card of wall.children) {
       card.classList.toggle("is-filtered", boardAgent === card.dataset.key);
       card.querySelector(".cancel")?.update(linkedTask(agentIds.get(card.dataset.key).codex_task_id));
     }
@@ -3561,7 +3569,7 @@ function renderAnalytics() {
   const previousScroll = analyticsView.querySelector(".table-scroll");
   const scrollPosition = previousScroll?.scrollLeft ?? 0;
   const tableFocused = previousScroll && document.activeElement === previousScroll;
-  const focusedControl = analyticsView.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  const focusedControl = focusIn(analyticsView);
   const overall = analyticsScope === "all" ? analytics?.overall : analytics?.by_provider_overall?.[analyticsScope];
   if (!overall) {
     analyticsView.replaceChildren(node("p", "empty", receivedResult ? "No analytics available." : "Connecting to Cygnus…"));
@@ -3571,7 +3579,7 @@ function renderAnalytics() {
     analyticsScope, next => { analyticsScope = next; renderAnalytics(); });
   scope.classList.add("analytics-toolbar");
   const strip = node("section", "provider-breakdown");
-  strip.setAttribute("aria-label", "Provider breakdown");
+  aria(strip, "Provider breakdown");
   for (const entry of analytics.by_provider || []) strip.append(providerBreakdown(entry, analytics.overall.total_tokens));
   const kpis = node("dl", "kpis");
   for (const [label, value] of [
@@ -3627,7 +3635,7 @@ function renderAnalytics() {
   const scroll = analyticsView.querySelector(".table-scroll");
   if (scroll) {
     scroll.scrollLeft = scrollPosition;
-    if (tableFocused) scroll.focus({preventScroll: true});
+    if (tableFocused) focusOn(scroll);
   }
   restoreFocus(analyticsView, focusedControl);
 }
@@ -3822,8 +3830,14 @@ window.addEventListener("message", event => {
     hostContext(msg.params);
     if (hostConversationId !== previous) refresh();
   } else if (msg.method === "ui/notifications/tool-input") {
-    const args = msg.params?.arguments || {};
+    const args = msg.params?.arguments || {}, previous = hostConversationId;
     hostConversation(msg.params?._meta);
+    if (typeof args.conversation_id === "string" && /^[\w-]+$/.test(args.conversation_id)) {
+      inputConversationId = args.conversation_id;
+      hostConversationId ||= inputConversationId;
+    }
+    // A reply still in flight belongs to another scope.
+    if (hostConversationId !== previous) generation++;
     if (typeof args.swarm_id === "string" && args.swarm_id) {
       swarmId = args.swarm_id;
       swarmPinned = true;
@@ -3881,9 +3895,9 @@ window.addEventListener("message", event => {
 });
 
 let previewSwarms = [];
+const ago = seconds => new Date(Date.now() - seconds * 1000).toISOString();
 function demoSwarms(sample) {
   const [limiter, reviewer, , auth, coordinator] = sample;
-  const ago = seconds => new Date(Date.now() - seconds * 1000).toISOString();
   const swarmAgents = [[coordinator, "coordinator", 0, "waiting", 10], [auth, "claude-auth", 1, "completed", 8],
     [reviewer, "claude-reviewer", 2, "working", 9]];
   const agents = swarmAgents.map(([task, name, lane, status, cursor]) => ({
@@ -4048,7 +4062,6 @@ function demoAccounts(onboarding) {
   return {connected_count: onboarding ? 0 : 2, total_count: 3, needs_onboarding: onboarding, items};
 }
 function demoTasks() {
-  const ago = seconds => new Date(Date.now() - seconds * 1000).toISOString();
   const entries = [
     ["api-rate-limiter", "Implement the API rate limiter", "Preserve Retry-After and make reset windows deterministic.", "codex", "Codex",
       "gpt-6.2-sol", "high", "running", 102, 62000, 48000, null, "▶ Run concurrent request tests"],
@@ -4094,9 +4107,7 @@ function demoDetail(task) {
   const id = task.task_id;
   const multi = task.round > 1;
   const prompts = [{round: 1, kind: "dispatch", filename: "Session prompt", text: task.prompt_preview}];
-  if (multi) {
-    prompts.push({round: 2, kind: "resume", filename: "Follow-up", text: "Interrupt the pipeline and verify rollback."});
-  }
+  if (multi) prompts.push({round: 2, kind: "resume", filename: "Follow-up", text: "Interrupt the pipeline and verify rollback."});
   const messages = [];
   const add = (round, kind, title, body = "", meta = {}, status = "completed") =>
     messages.push({round, kind, title, body, meta, status});
@@ -4109,11 +4120,8 @@ function demoDetail(task) {
       status: last ? task.status : "completed", usage, started_at: p.round === 1 ? task.created_at : task.round_started_at,
       finished_at: last ? task.finished_at : task.round_started_at});
     if (multi) add(p.round, "round_start", "Round " + p.round + " · " + cap(p.kind));
-    if (multi && !last) {
-      add(p.round, "reasoning", "Reasoning", "Check the pipeline before and after rollback.");
-    }
-    add(p.round, "message", "Assistant", last && multi ? "I’ll check rollback." :
-      "I’ll check the fixtures.");
+    if (multi && !last) add(p.round, "reasoning", "Reasoning", "Check the pipeline before and after rollback.");
+    add(p.round, "message", "Assistant", last && multi ? "I’ll check rollback." : "I’ll check the fixtures.");
     const cmd = multi ? "npm run verify:rollout" : "npm test -- gateway";
     add(p.round, "command", cmd, task.alive ? "" : task.status === "failed" ? "FileNotFoundError: monthly.jsonl" :
       "All checks passed.", {command: cmd, exit_code: last ? task.exit_code : 0}, last ? task.status : "completed");
@@ -4131,15 +4139,17 @@ function demoDetail(task) {
     stderr_tail: task.status === "failed" ? "FileNotFoundError: fixtures/monthly.jsonl" : ""};
 }
 
-const graphObserver = new ResizeObserver(() => { renderGraph(); snapSprites(); });
+const regraph = () => { renderGraph(); snapSprites(); };
+const graphObserver = new ResizeObserver(regraph);
 graphObserver.observe(byId("pond-viewport"));
 graphObserver.observe(swarmView);
 byId("pond-viewport").addEventListener("transitionend", snapSprites);
-window.addEventListener("resize", () => { renderGraph(); snapSprites(); });
-byId("replay-first").addEventListener("click", () => { stopReplay(); scrubReplay(1); });
-byId("replay-prev").addEventListener("click", () => { stopReplay(); scrubReplay((replaySeq ?? replayHead()) - 1, true); });
-byId("replay-next").addEventListener("click", () => { stopReplay(); scrubReplay((replaySeq ?? replayHead()) + 1); });
-byId("replay-range").addEventListener("input", event => { stopReplay(); scrubReplay(+event.target.value); });
+window.addEventListener("resize", regraph);
+const seek = (seq, back) => { stopReplay(); scrubReplay(seq, back); };
+byId("replay-first").addEventListener("click", () => seek(1));
+byId("replay-prev").addEventListener("click", () => seek((replaySeq ?? replayHead()) - 1, true));
+byId("replay-next").addEventListener("click", () => seek((replaySeq ?? replayHead()) + 1));
+byId("replay-range").addEventListener("input", event => seek(+event.target.value));
 byId("replay-live").addEventListener("click", () => { resetReplay(); renderGraph(); });
 byId("replay-play").addEventListener("click", () => {
   if (replayTimer) {
@@ -4199,6 +4209,11 @@ subLayer.addEventListener("click", event => {
   if (event.target === subLayer) setSubView("");
 });
 tickTimer = setInterval(tick, 1000);
+// A hidden pane stops polling and catches up once it is shown again.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearTimeout(pollTimer);
+  else if (!disposed) { tick(); refresh(); }
+});
 if (preview) {
   byId("preview").hidden = false;
   const params = new URLSearchParams(location.search);
@@ -4222,13 +4237,11 @@ if (preview) {
     quota = {providers: []};
     render();
   }
-  if (sample.some(t => t.task_id === params.get("task"))) {
-    switchView("detail", params.get("task"));
-    if (["prompt", "stream"].includes(params.get("sub"))) setSubView(params.get("sub"));
-  } else if (swarm.agents.some(agent => agent.kind === "swarm" && agent.name === params.get("member"))) {
+  if (sample.some(t => t.task_id === params.get("task"))) switchView("detail", params.get("task"));
+  else if (swarm.agents.some(agent => agent.kind === "swarm" && agent.name === params.get("member"))) {
     switchSwarmMemberDetail(swarm.swarm_id, params.get("member"));
-    if (["prompt", "stream"].includes(params.get("sub"))) setSubView(params.get("sub"));
   }
+  if (selected && ["prompt", "stream"].includes(params.get("sub"))) setSubView(params.get("sub"));
 } else {
   render();
   post({id: 1, method: "ui/initialize", params: {
