@@ -306,6 +306,9 @@ if "--device-auth" in sys.argv:
                               result["device_code"]),
                              ("codex", "codex:team2", "device_auth", "https://example.invalid/device", "ABCD-12345"))
             self.assertIn("codex login --device-auth", result["command"])
+            agy_headless = accounts.launch_login("antigravity", state_root=self.state, auth_mode="device_auth")
+            self.assertEqual((agy_headless["launched"], agy_headless["command"], agy_headless["url"]),
+                             (False, "agy login --no-browser", None))
             self.assertTrue(accounts.logout("codex:team2", state_root=self.state))
             with self.assertRaisesRegex(ValueError, "auth_mode"):
                 accounts.launch_login("codex", state_root=self.state, auth_mode="sms")

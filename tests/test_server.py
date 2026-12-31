@@ -555,12 +555,14 @@ class ServerTests(ServerHarness):
             self.assertEqual(tools[name]["_meta"]["ui"]["visibility"], ["model", "app"])
         for name in ("cygnus_dispatch", "cygnus_resume"):
             provider = tools[name]["inputSchema"]["properties"]["provider"]
-            self.assertEqual(provider["enum"], ["auto", "claude_code", "codex"])
+            self.assertEqual(provider["enum"], ["auto", "claude_code", "codex", "agy_claude"])
             self.assertEqual(provider["default"], "auto")
-        self.assertEqual(tools["cygnus_accounts"]["inputSchema"]["properties"], {
-            "action": {"type": "string", "enum": ["status", "refresh", "login"], "default": "status"},
-            "provider": {"type": "string", "enum": ["claude_code", "codex", "antigravity"]},
+        accounts = tools["cygnus_accounts"]["inputSchema"]["properties"]
+        self.assertEqual(accounts["action"], {
+            "type": "string", "default": "status",
+            "enum": ["status", "refresh", "login", "add", "remove", "set_default", "logout"],
         })
+        self.assertEqual(accounts["provider"], {"type": "string", "enum": ["claude_code", "codex", "antigravity"]})
         resource, = self.receive(self.send("resources/list"))["result"]["resources"]
         self.assertEqual(resource["uri"], MONITOR_URI)
         self.assertEqual((resource["name"], resource["title"]), ("cygnus_studio", "Cygnus Studio"))
@@ -611,7 +613,8 @@ class ServerTests(ServerHarness):
 
         login = accounts(action="login", provider="codex")
         self.assertEqual(login, {
-            **refresh, "launched": True, "provider": "codex", "command": "codex login",
+            **refresh, "launched": True, "provider": "codex", "account_id": "codex",
+            "auth_mode": "browser", "command": "codex login",
             "url": "https://example.invalid/authorize", "device_code": "TEST-1234",
             "message": "Browser sign-in opened. Complete login in your browser, then click Verify Status.",
         })
@@ -950,7 +953,8 @@ class ServerTests(ServerHarness):
         self.assertIn("fast_mode must be a boolean", self.call("cygnus_dispatch", error=True, fast_mode=1, **dispatch)["error"])
         self.assertFalse((self.state / "tasks" / "tier").exists())
         check(self.call("cygnus_dispatch", **dispatch), "default", "cygnus_settings", "fast", "default")
-        self.assertEqual(self.monitor()[0]["settings"], {"fast_mode": False, "permission_mode": "full_access"})
+        self.assertEqual(self.monitor()[0]["settings"], {"fast_mode": False, "permission_mode": "full_access",
+                    "allow_agy_claude_fallback": True})
 
         project = workdir / ".codex" / "config.toml"
         project.parent.mkdir()
@@ -960,7 +964,8 @@ class ServerTests(ServerHarness):
         server = load_server()
         with mock.patch.object(server, "STATE_ROOT", self.state):
             server.save_settings({"fast_mode": True})
-            self.assertEqual(read_json(settings), {"fast_mode": True, "permission_mode": "full_access"})
+            self.assertEqual(read_json(settings), {"fast_mode": True, "permission_mode": "full_access",
+                                                   "allow_agy_claude_fallback": True})
             check(self.call("cygnus_resume", fast_mode=None, **resume), "fast", "cygnus_settings", "priority", "fast")
             check(self.call("cygnus_resume", fast_mode=False, **resume), "default", "override", "priority", "default")
             self.assertIn("fast_mode must be a boolean",
@@ -1769,7 +1774,8 @@ class FastModeTests(unittest.TestCase):
         bridge = mock.Mock()
         with mock.patch.multiple(self.server, STATE_ROOT=self.root, COMPOSER_BRIDGE=bridge):
             path = self.root / "settings.json"
-            defaults = {"fast_mode": False, "permission_mode": "full_access"}
+            defaults = {"fast_mode": False, "permission_mode": "full_access",
+                    "allow_agy_claude_fallback": True}
             self.assertEqual(self.server.settings_path(), path)
             self.assertEqual(self.server.load_settings(), defaults)
             path.write_text("{invalid", encoding="utf-8")

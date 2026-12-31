@@ -724,6 +724,10 @@ def launch_login(account_id, *, state_root=None, auth_mode="browser"):
     if auth_mode == "device_auth":
         args, capture_timeout = DEVICE_LOGIN_ARGS[base], DEVICE_CAPTURE_TIMEOUT
         command = profile_command(account_id, " ".join((ACCOUNT_DETAILS[base][3], *args)), state_root)
+        if base != "codex":
+            # Non-Codex headless sign-in reads an authorization code from stdin in an interactive terminal.
+            return {**details, "launched": False, "command": command, "url": None, "device_code": None,
+                    "message": login_message(base, auth_mode, command)}
     env = account_env(account_id, state_root=state_root, base_env=env)
     detached = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
     try:
