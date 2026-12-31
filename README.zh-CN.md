@@ -22,7 +22,7 @@ Gemini 撰写任务说明并审查代码差异。Cygnus 根据两个订阅的剩
 
 ## 为什么使用 Cygnus？
 
-- **充分利用两个订阅。** 通过 `provider: "auto"`，Cygnus 根据各本地 CLI 在 5 小时和 7 天两个窗口内的剩余配额分配新任务。本地执行使用所选订阅的额度，Antigravity 第三方模型的生成配额消耗为零。
+- **充分利用每个订阅。** 通过 `provider: "auto"`，Cygnus 根据各本地 CLI 在 5 小时和 7 天两个窗口内的剩余配额分配新任务。同一提供方可以添加多个账号，每一轮由余量最多的账号执行。本地执行使用所选订阅的额度，Antigravity 第三方模型的生成配额消耗为零。
 - **让实现和验收各自独立。** 为并行任务分配独立的 Git 工作树和分支。Gemini 收到结构化交付报告后检查实际改动，需要返工时可将反馈交回原会话。
 - **等待期间无需轮询。** 派发和续接在后台运行，Gemini 可以结束当前轮次，等待 Antigravity 在任务完成后唤醒。Studio 和终端看板直接显示进度，无需调用模型。
 - **对照真实任务选择配置。** Studio 按模型和推理强度展示 token 用量、耗时、返工情况和用户评分，便于为相似任务选择设置。
@@ -98,7 +98,7 @@ py -3 scripts/install.py
 ### 连接第一个本地账号
 
 1. 重新加载 Antigravity，在 **Customizations > Installed** 下找到 **Cygnus**。从侧栏打开 Studio，或调用 `cygnus_monitor(view="tasks")`。
-2. 首次进入且尚未连接任何账号时，点击欢迎横幅上的 **Set Up Accounts**。在 **Accounts（账号）** 页按指引安装所需的 CLI，点击 **Sign In in Browser** 完成浏览器 OAuth 登录，再点击 **Verify Status**。可按同样步骤连接另一款本地 CLI。
+2. 首次进入且尚未连接任何账号时，点击欢迎横幅上的 **Set Up Accounts**。在 **Accounts（账号）** 页按指引安装所需的 CLI，点击 **Sign In in Browser** 完成浏览器 OAuth 登录，再点击 **Verify Status**。可按同样步骤连接另一款本地 CLI。通过 SSH 或在无图形界面的主机上，可点击 **Device Code / SSH** 获取登录链接和一次性验证码。要为同一提供方添加第二个账号，点击 **+ Add Account**，详见[同一提供方的多个账号](#同一提供方的多个账号)。
 3. 请 Gemini 在项目目录中用 `provider: "auto"` 派发一项小任务。在 **Tasks** 中查看进度。收到完成通知后，Gemini 即可检查代码差异并运行约定的测试。
 
 安装器将原生插件放入 `~/.gemini/config/plugins/cygnus`，并备份发生改动的共享 JSON 配置。安装 Codex CLI 后，可运行 `python3 scripts/doctor.py`（Windows 使用 `py -3 scripts/doctor.py`），检查已安装的文件、Git、Codex 可执行文件和 MCP 握手。
@@ -126,11 +126,11 @@ python3 scripts/install.py --uninstall
 | 标签页 | 可以查看或执行的操作 |
 | --- | --- |
 | **Swarm（群组）** | 调用 `cygnus_monitor(view="swarm")` 打开 Antigravity 原生 Swarm 消息板。16 位像素风格的 Swan Pond 用天鹅代表各个智能体。可切换到 **Mentions** 查看提及关系，或逐条回放消息。点击池中的天鹅或 Agent View Wall 上的智能体可打开会话。在对话面板中，此页只显示当前会话的 Swarm；可通过 **Past swarms** 查看以前的 Swarm，再点击 **← Current session** 返回。 |
-| **Tasks（任务）** | 在同一目录浏览托管的 Codex 工作树、本地 Claude Code 会话，以及 Antigravity 中的 Claude 和 Gemini 会话。打开会话可查看提示词、活动、模型、推理强度和用量，还可给会话评分或取消运行中的托管任务。 |
+| **Tasks（任务）** | 在同一目录浏览托管的 Codex 工作树、本地 Claude Code 会话、通过 Antigravity CLI 运行的 Claude 任务（**AGY Claude**），以及 Antigravity 中的 Claude 和 Gemini 会话。打开会话可查看提示词、活动、模型、推理强度、用量和执行账号，还可给会话评分或取消运行中的托管任务。 |
 | **Analytics（分析）** | 按提供方、模型和推理强度比较会话数、耗时、token 用量、返工情况和评分。历史记录保留失败任务，汇总时会将其排除。 |
-| **Accounts（账号）** | 连接并验证 Claude Code、Codex CLI 和 Antigravity。每张账号卡片显示 CLI 安装情况、登录状态，以及提供方返回的订阅详情。 |
+| **Accounts（账号）** | 连接并验证 Claude Code、Codex CLI 和 Antigravity，每个账号一张卡片。卡片显示 CLI 安装情况、登录状态、订阅详情和该账号的 5h / 7d 配额。可通过浏览器或设备验证码登录，点击 **Set Default** 设为默认、**Sign Out** 退出登录，或用 **+ Add Account** 和 **Remove** 添加、移除额外账号。 |
 
-点击顶栏的 **Plan Usage（套餐用量）**，即可比较**Claude Code**、**Codex CLI**、**Antigravity Gemini** 和 **Antigravity 第三方模型（AGY 3P）** 四个来源的 **5h / 7d** 配额窗口。可在 **Used %（已用）** 和 **Left %（剩余）** 之间切换，也可以点击 **Refresh** 查询本地 CLI。每个来源最近一次报告的窗口保存在 `quota.json`，超过一小时的读数会标为过期。
+点击顶栏的 **Plan Usage（套餐用量）**，即可比较**Claude Code**、**Codex CLI**、**Antigravity Gemini** 和 **Antigravity 第三方模型（AGY 3P）** 四个来源的 **5h / 7d** 配额窗口。可在 **Used %（已用）** 和 **Left %（剩余）** 之间切换，也可以点击 **Refresh** 查询本地 CLI。额外账号各占一行，**Default** 标记表示该提供方优先使用的账号。顶栏中，同一提供方的其他账号只显示峰值用量。每个来源最近一次报告的窗口保存在 `quota.json`，超过一小时的读数会标为过期。
 
 在终端运行 `python3 scripts/watch.py` 即可打开实时看板，或用 `python3 scripts/watch.py --follow TASK_ID` 跟踪指定任务（Windows 使用 `py -3`）。可选的 CLI 状态栏会在内置状态栏下方显示活动任务。MCP 客户端可传入 `_meta.progressToken` 来接收 `notifications/progress`，或通过 `logging/setLevel` 将日志级别设为 `info` 或 `debug` 以接收日志通知。
 
@@ -158,22 +158,43 @@ Antigravity 预加载全部 8 个工具。派发和续接在后台运行，其�
 
 | 工具 | 输入 | 结果或操作 |
 | --- | --- | --- |
-| `cygnus_dispatch` | `workdir` 绝对路径，以及 `spec` 或 `spec_file`。可选 `provider`、`model`、`reasoning_effort`、`permission_mode`、`fast_mode`、`task_id`、`title`、`use_worktree`、`base_ref` 和 `extra_writable_dirs`。 | 启动本地执行者。同一仓库中的并行任务使用 `use_worktree: true`，新分支从 `base_ref`（默认 `HEAD`）创建。 |
-| `cygnus_resume` | `task_id`，或同时提供 `session_id` 与 `workdir`，再加上 `feedback` 或 `feedback_file`。可选 `provider`、`model`、`reasoning_effort`、`permission_mode` 和 `fast_mode`。 | 在原工作树中继续处理审查反馈。使用 `auto` 续接已保存的任务时沿用上一轮的执行者。 |
+| `cygnus_dispatch` | `workdir` 绝对路径，以及 `spec` 或 `spec_file`。可选 `provider`、`account`、`model`、`reasoning_effort`、`permission_mode`、`fast_mode`、`task_id`、`title`、`use_worktree`、`base_ref` 和 `extra_writable_dirs`。 | 启动本地执行者。同一仓库中的并行任务使用 `use_worktree: true`，新分支从 `base_ref`（默认 `HEAD`）创建。 |
+| `cygnus_resume` | `task_id`，或同时提供 `session_id` 与 `workdir`，再加上 `feedback` 或 `feedback_file`。可选 `provider`、`account`、`model`、`reasoning_effort`、`permission_mode` 和 `fast_mode`。 | 在原工作树中继续处理审查反馈。使用 `auto` 续接已保存的任务时沿用上一轮的执行者和账号。 |
 | `cygnus_feedback` | `task_id`，可选 `rating`（1 至 5 分）、`verdict`（`accepted`、`rework`、`partial`、`rejected`、`abandoned`）、`tags`、`notes`、`round` 或 `user_first_prompt`。 | 保存会话评估。托管任务还可按轮次记录首条用户回复，并同步导出运行指标。 |
 | `cygnus_status` | 指定 `task_id`，或用 `limit`（默认 20）列出近期任务。 | 需要时查询一次进度或诊断快照。 |
 | `cygnus_cancel` | `task_id`。 | 停止运行中的本地 CLI 任务及其子进程。 |
 | `cygnus_cleanup_worktree` | `task_id`。可选 `delete_branch` 和 `force`，均默认为 `false`。 | 审查并集成后移除托管工作树。强制清理可能丢弃本地更改、删除未合并的分支。 |
-| `cygnus_accounts` | 可选 `action`，取值为 `status`（默认）、`refresh` 或 `login`。登录时必须指定 `provider` 为 `claude_code`、`codex` 或 `antigravity`。 | 查看订阅状态、刷新账号与配额读数，或一键启动独立的浏览器登录流程。 |
+| `cygnus_accounts` | 可选 `action`，取值为 `status`（默认）、`refresh`、`login`、`add`、`set_default`、`logout` 或 `remove`。其余操作需要指定 `provider` 为 `claude_code`、`codex` 或 `antigravity`，或用 `account` 指明唯一的配置。`account` 可以是配置名如 `team2`、`default`，或账号 ID 如 `codex:team2`。可选新建配置时的 `label`，以及 `auth_mode`，取值为 `browser`（默认）或 `device_auth`。 | 查看订阅状态、刷新账号与配额读数、启动浏览器或设备验证码登录、退出登录，以及添加、移除账号配置或选择默认账号。 |
 | `cygnus_monitor` | 可选 `view`（`swarm`、`tasks` 或 `analytics`），以及 `task_id`、`limit`、`include_detail`、`refresh_quota`、`swarm_id`、`swarm_member`、`replay_seq`、`replay_before`。Studio 还会传入 `surface` 和 `conversation_id`，将 Swarm 页限定在当前会话。 | 打开 Studio，或获取结构化快照、指定任务详情或一段消息板记录。打开 Studio 后可点击 **Accounts** 进入账号页。 |
 
 ### 本地路由如何选择订阅
 
-派发和续接都接受 `provider: "auto" | "claude_code" | "codex"`。新任务使用自动路由时，省略 `model` 即可比较已连接的本地订阅。每个套餐以两个窗口中较低的剩余百分比 **min(5h, 7d)** 作为可用余量。例如，5 小时剩余 80%、7 天剩余 12%，则余量为 12%。如果只能读取一个窗口，就使用该窗口。两个窗口均无读数时，按 50% 估算。
+派发和续接都接受 `provider: "auto" | "claude_code" | "codex" | "agy_claude"` 和可选的 `account`。新任务使用自动路由时，省略 `model` 即可比较已连接的本地订阅。每个套餐以两个窗口中较低的剩余百分比 **min(5h, 7d)** 作为可用余量。例如，5 小时剩余 80%、7 天剩余 12%，则余量为 12%。如果只能读取一个窗口，就使用该窗口。两个窗口均无读数时，按 50% 估算。
 
 两个套餐相差至少 5 个百分点时，选择余量较多的一方。若两者都有余额且相差小于 5 个百分点，界面和设计任务优先交给 Claude Code，其他任务优先交给 Codex。传入特定提供方的模型名也会选中对应的 CLI。要明确指定 Fable 完成界面工作，可传入 `provider: "claude_code"` 和 `model: "fable"`。
 
-续接已保存的任务时，默认沿用原执行者、模型和推理强度。如需切换 CLI，请显式指定提供方。Cygnus 会在同一工作树中开启新会话，并传入原始任务说明、上一轮摘要和本轮反馈。也可以传入目标 CLI 已有的会话 ID。
+续接已保存的任务时，默认沿用原执行者、账号、模型和推理强度。如需切换 CLI，请显式指定提供方。Cygnus 会在同一工作树中开启新会话，并传入原始任务说明、上一轮摘要和本轮反馈。也可以传入目标 CLI 已有的会话 ID。
+
+**通过 Antigravity CLI 运行 Claude。** `provider: "agy_claude"` 通过 `agy` CLI 用 Claude 执行任务。它消耗 Antigravity 第三方模型配额（AGY 3P），在 Studio 中显示为 **AGY Claude**。自动路由只把它作为后备：所有已连接的 Claude Code 和 Codex 账号配额耗尽，而 AGY 3P 仍有余量时才会选用。如需关闭后备，在 `~/.gemini/cygnus/settings.json` 中设置 `"allow_agy_claude_fallback": false`。
+
+### 同一提供方的多个账号
+
+每个提供方都有一个主账号，即其 CLI 已在使用的账号（`claude_code`、`codex`、`antigravity`）。可以在主账号之外添加相互隔离的配置，例如 `codex:team2` 或 `claude_code:work`。每个配置的登录信息单独保存在 `~/.gemini/cygnus/profiles/<provider>/<profile>`。
+
+| 步骤 | Studio（**Accounts** 页） | 工具调用 |
+| --- | --- | --- |
+| 添加配置 | 点击 **+ Add Account**，选择提供方，可填写名称，再点击 **Create Profile** | `cygnus_accounts(action="add", provider="codex", label="Team 2")` |
+| 登录 | **Sign In in Browser** | `cygnus_accounts(action="login", provider="codex", account="codex:team2")` |
+| 通过 SSH 登录 | 点击 **Device Code / SSH**，打开链接并输入验证码 | `cygnus_accounts(action="login", provider="codex", account="codex:team2", auth_mode="device_auth")` |
+| 设为优先账号 | **Set Default** | `cygnus_accounts(action="set_default", provider="codex", account="codex:team2")` |
+| 退出登录 | **Sign Out** | `cygnus_accounts(action="logout", provider="codex", account="codex:team2")` |
+| 删除配置 | 点击 **Remove**，再点击 **Confirm Remove** | `cygnus_accounts(action="remove", provider="codex", account="codex:team2")` |
+
+移除配置会删除其保存的登录信息。主账号不能移除。配置上有任务正在运行时，也不能移除该配置。
+
+Cygnus 会读取每个已登录账号的配额。在同一提供方内，每一轮交给余量最多的账号。默认账号与最优账号相差不到 5 个百分点时，优先使用默认账号。要固定某一轮使用的账号，可向 `cygnus_dispatch` 或 `cygnus_resume` 传入 `account`，取值为账号 ID（`codex:team2`）、配置名（`team2`），或与提供方一起传入 `default`。显式指定的账号优先于上一轮的选择、提供方和模型。
+
+续接任务时沿用上一轮的账号。如果该账号配额已用完，而同一执行者的其他账号仍有余量，这一轮会转到那个账号，并开启一个带有任务上下文的新会话。
 
 ## 协作流程
 
@@ -189,8 +210,11 @@ Antigravity 预加载全部 8 个工具。派发和续接在后台运行，其�
 ```text
 ~/.gemini/cygnus/
 ├── accounts.json
+├── account_profiles.json    # 额外的账号配置和各提供方的默认账号
 ├── quota.json
 ├── settings.json
+├── profiles/
+│   └── <provider>/<profile>/  # 额外账号独立的 CLI 主目录
 ├── telemetry.jsonl
 ├── telemetry.csv
 ├── report.md

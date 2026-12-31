@@ -19,7 +19,8 @@ from html.parser import HTMLParser
 from types import SimpleNamespace
 from unittest import mock
 
-from platform_fixture import run_node_fixture
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from platform_fixture import run_node_fixture  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -484,7 +485,7 @@ class MonitorTests(unittest.TestCase):
         script, = self.document.scripts
         for token in ('if ("quota" in data) acceptQuota(data.quota)', 'quota: demoQuota(params.get("quota"))',
                       'byId("usage-refresh").addEventListener("click", refreshQuota)',
-                      "function render() {\n  renderQuota();\n  renderFilterCounts();"):
+                      "function render() {\n\trenderQuota();\n\trenderFilterCounts();"):
             self.assertIn(token, script)
 
     def test_monitor_filter_tabs_have_plain_initial_labels(self):
@@ -538,7 +539,7 @@ const active = byId("active-only");
 active.append(element("span"));
 for (const provider of providers) byId("filter-" + provider).append(element("span"));
 const document = {createElement: element};
-let quota = null, refreshingQuota = false, disposed = false, preview = true, quotaMode = "used", quotaRenderKey;
+let quota = null, accounts = null, refreshingQuota = false, disposed = false, preview = true, quotaMode = "used", quotaRenderKey;
 const localStorage = new Map();
 localStorage.setItem = localStorage.set.bind(localStorage);
 const location = {search: "?quota=weekly"};
@@ -590,12 +591,12 @@ async function verifyQuota() {
   quota = demoQuota("weekly");
   renderQuota();
   assert.deepEqual(strip.children.slice(1).map(item => item.children[1].textContent),
-    ["Claude", "Codex", "Gemini", "AGY 3P"]);
+    ["Claude", "Codex", "team2", "Gemini", "AGY 3P"]);
   const codexWindow = () => strip.children[2].lastElementChild;
   const values = item => [item.children[0].textContent, item.children[1].textContent,
     item.children[2].children[0].style.width, item.className];
   assert.deepEqual(values(codexWindow()), ["7d", "78%", "78%", "quota-window yellow"]);
-  assert.equal(byId("usage-details").childElementCount, 4);
+  assert.equal(byId("usage-details").childElementCount, 5);
   assert.equal(byId("usage-details").firstElementChild.lastElementChild.lastElementChild.firstElementChild.textContent, "7d Fable");
   assert.equal(resetLabel(null, "5h"), "rolling 5h");
 
@@ -621,6 +622,291 @@ verifyFilterCounts();
 verifyQuota().catch(error => { process.stderr.write(String(error.stack)); process.exitCode = 1; });
 """
         result = run_node_fixture(harness + render_code + assertions)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for monitor rendering verification")
+    def test_monitor_manages_multiple_accounts_inline(self):
+        # A sandboxed MCP App pane cannot open browser dialogs, so every account flow stays inline.
+        self.assertNotRegex(self.html, r"(?<![\w.])(?:window\.)?(?:prompt|confirm|alert)\(")
+        script, = self.document.scripts
+        code = "\n".join(script[script.index(start):script.index(end)] for start, end in (
+            ("function node(", "function sourceLabel("), ("function button(", "function statusBadge("),
+            ("function configuration(", "function runtimePanel("), ("function providerClass(", "function agentRole("),
+            ("function aria(", "function restoreFocus("), ("const acctMsg = {};", "function stop() {"),
+            ("function demoQuota(", "function demoAnalytics("), ("function demoAccounts(", "function demoDetail("),
+        ))
+        harness = """
+const assert = require("node:assert/strict");
+function element(tag) {
+  return {tag, children: [], style: {}, attributes: {}, dataset: {}, listeners: {}, value: "",
+    get firstChild() { return this.children[0]; },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    contains() { return false; },
+    focus() { document.activeElement = this; },
+    querySelector(tag) { return all(this, item => item.tag === tag)[0]; },
+    querySelectorAll() { return []; },
+    addEventListener(type, listener) { this.listeners[type] = listener; },
+    setAttribute(name, value) { this.attributes[name] = value; }};
+}
+function all(root, match, found = []) {
+  for (const child of root.children) if (typeof child === "object") {
+    if (match(child)) found.push(child);
+    all(child, match, found);
+  }
+  return found;
+}
+const text = item => typeof item === "string" ? item : (item.textContent ?? "") + item.children.map(text).join("");
+const controls = {};
+const byId = id => controls[id] ||= element("div");
+const document = {createElement: element, activeElement: null};
+const location = {href: "preview://studio", search: ""};
+const localStorage = {setItem() {}};
+function Option(label, value) { return Object.assign(element("option"), {textContent: label, value}); }
+const providers = ["claude", "codex", "gemini"];
+let quota = null, accounts = null, refreshingQuota = false, disposed = false, preview = false, quotaMode = "used", quotaRenderKey;
+const calls = [], opened = [];
+let reply = () => ({});
+const call = async (name, args) => { calls.push([name, args]); return reply(args); };
+const request = async (method, params) => { opened.push([method, params]); };
+const toolPayload = result => result.structuredContent;
+const swanAvatar = () => element("span"), copyText = async () => {}, panel = () => element("section");
+const sourceLabel = value => value, fastMode = () => false, localTime = value => value;
+const cap = value => value, ago = () => "2026-01-01T00:00:00Z";
+function showNotice(message) { throw new Error(message); }
+function render() { renderAccounts(); }
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const cards = () => all(byId("accounts"), item => item.className?.startsWith("panel acct-card"));
+const card = title => cards().find(item => text(item.querySelector("h3")).replace("Default", "") === title);
+const buttons = root => all(root, item => item.tag === "button");
+const labels = root => buttons(root).map(text);
+async function press(root, label) {
+  const control = buttons(root).find(item => text(item) === label);
+  assert.ok(control, `${label} in ${JSON.stringify(labels(root))}`);
+  control.listeners.click({});
+  await flush();
+}
+const lastCall = () => calls.at(-1)[1];
+"""
+        assertions = """
+function item(id, label, extra = {}) {
+  const [base, profile] = id.split(":");
+  return {id, base_provider: base, profile: profile || "default", is_primary: !profile, is_default: !profile, removable: !!profile,
+    label, subtitle: "Subscription", installed: true, logged_in: true, status: "connected", supports_browser_login: true,
+    account_label: id + "@example.com", login_command: base + " login", ...extra};
+}
+const window = (label, used) => ({label, used_percent: used, remaining_percent: 100 - used, resets_at: null});
+const usage = (id, provider, label, extra = {}) =>
+  ({id, provider, label, source: label + " source", windows: [window("5h", 10), window("7d", 20)], ...extra});
+const snapshot = items => ({structuredContent: {accounts: {connected_count: items.filter(it => it.status === "connected").length,
+  total_count: items.length, items,
+  defaults: Object.fromEntries(items.filter(it => it.is_default).map(it => [it.base_provider, it.id]))}}});
+const fixture = () => [item("claude_code", "Claude Code"),
+  item("claude_code:work", "Claude Code · Work", {status: "signed_out", logged_in: false}),
+  item("codex", "Codex CLI"), item("codex:team2", "Codex CLI · Team 2"),
+  item("antigravity", "Antigravity (Gemini & Claude)"), item("antigravity:alt", "Antigravity · Alt", {removable: undefined})];
+
+async function verifyCards() {
+  accounts = snapshot(fixture()).structuredContent.accounts;
+  // The server marks the default per provider on the accounts snapshot, not on each quota entry.
+  quota = {updated_at: "2026-01-01T00:00:00Z", providers: [usage("claude_code", "claude", "Claude"),
+    usage("codex", "codex", "Codex"), usage("codex:team2", "codex", "Codex · Team 2", {account_id: "codex:team2"}),
+    usage("gemini", "gemini", "Gemini"), usage("agy_claude", "claude", "AGY 3P"),
+    usage("gemini:alt", "gemini", "Gemini Alt", {account_id: "antigravity:alt"}),
+    usage("agy_claude:alt", "claude", "AGY Alt", {account_id: "antigravity:alt"})]};
+  render();
+  assert.deepEqual(cards().map(it => text(it.querySelector("h3"))), ["Claude CodeDefault", "Claude Code · Work",
+    "Codex CLIDefault", "Codex CLI · Team 2", "AntigravityDefault", "Antigravity · Alt"]);
+  const slug = title => all(card(title).children[0], it => it.tag === "code").map(text);
+  assert.deepEqual([slug("Codex CLI · Team 2"), slug("Codex CLI")], [["codex:team2"], []]);
+  // Each card shows only its own profile's quota. Antigravity profiles pair a Gemini and a Claude entry.
+  const bars = title => all(card(title), it => it.className === "quota-label").map(text);
+  assert.deepEqual(bars("Codex CLI · Team 2"), ["5h", "7d"]);
+  assert.deepEqual(bars("Antigravity"), ["Gemini 5h", "Gemini 7d", "AGY 3P 5h", "AGY 3P 7d"]);
+  assert.deepEqual(bars("Antigravity · Alt"), ["Gemini Alt 5h", "Gemini Alt 7d", "AGY Alt 5h", "AGY Alt 7d"]);
+  assert.deepEqual(bars("Claude Code · Work"), []);
+  // Device-code sign-in is offered where the CLI supports it. Only secondary profiles can be removed.
+  for (const [title, device, manage] of [["Claude Code", false, ["Sign Out"]], ["Codex CLI", true, ["Sign Out"]],
+    ["Codex CLI · Team 2", true, ["Set Default", "Sign Out", "Remove"]], ["Antigravity · Alt", true, ["Set Default", "Sign Out", "Remove"]],
+    ["Claude Code · Work", false, ["Set Default", "Remove"]]]) {
+    assert.equal(labels(card(title)).includes("Device Code / SSH"), device, title);
+    assert.deepEqual(labels(card(title)).filter(label => /Default|Sign Out|Remove/.test(label)), manage, title);
+  }
+
+  reply = () => snapshot(fixture());
+  await press(byId("accounts"), "↻ Verify All Accounts");
+  assert.deepEqual(calls.at(-1), ["cygnus_accounts", {action: "refresh"}]);
+  await press(card("Codex CLI · Team 2"), "Verify Status");
+  assert.deepEqual(lastCall(), {action: "refresh", provider: "codex", account: "codex:team2"});
+  await press(card("Claude Code · Work"), "Sign In in Browser");
+  assert.deepEqual(lastCall(), {action: "login", provider: "claude_code", account: "claude_code:work"});
+  await press(card("Antigravity"), "Sign Out");
+  assert.deepEqual(lastCall(), {action: "logout", provider: "antigravity", account: "antigravity"});
+}
+
+async function verifyAdd() {
+  assert.equal(all(byId("accounts"), it => it.tag === "select").length, 0);
+  await press(byId("accounts"), "+ Add Account");
+  const form = all(byId("accounts"), it => it.className === "row banner acct-form")[0];
+  const pick = form.querySelector("select"), label = form.querySelector("input");
+  assert.deepEqual(pick.children.map(option => [option.value, text(option)]),
+    [["codex", "Codex CLI"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]]);
+  assert.equal(document.activeElement, label);
+  // A redraw while the form is open reuses the same field, so a half-typed label survives a poll.
+  label.value = "  Team 3 ";
+  accounts = {...accounts, updated_at: "later"};
+  render();
+  assert.equal(all(byId("accounts"), it => it.tag === "input")[0], label);
+  pick.value = "codex";
+  reply = () => ({isError: true, content: [{text: "Profile codex:team3 already exists."}]});
+  await press(form, "Create Profile");
+  assert.deepEqual(lastCall(), {action: "add", provider: "codex", label: "Team 3"});
+  assert.equal(all(byId("accounts"), it => it.className === "usage-error").map(text)[0], "Profile codex:team3 already exists.");
+  assert.equal(all(byId("accounts"), it => it.tag === "input")[0], label);
+
+  label.value = "";
+  pick.value = "claude_code";
+  reply = () => snapshot([...fixture(), item("claude_code:account2", "Claude Code · Account 2", {status: "signed_out"})]);
+  label.listeners.keydown({key: "Enter"});
+  await flush();
+  assert.deepEqual(lastCall(), {action: "add", provider: "claude_code"});
+  assert.equal(cards().length, 7);
+  assert.equal(all(byId("accounts"), it => it.tag === "select").length, 0);
+  await press(byId("accounts"), "+ Add Account");
+  await press(byId("accounts"), "Cancel");
+  assert.equal(all(byId("accounts"), it => it.tag === "select").length, 0);
+}
+
+async function verifyDeviceAuthAndDefault() {
+  reply = () => ({structuredContent: {launched: true, provider: "codex", account_id: "codex:team2", command: "codex login --device-auth",
+    url: "device://sign-in", device_code: "ABCD-1234", message: "Enter the code to finish signing in."}});
+  await press(card("Codex CLI · Team 2"), "Device Code / SSH");
+  assert.deepEqual(lastCall(), {action: "login", provider: "codex", account: "codex:team2", auth_mode: "device_auth"});
+  const banner = all(card("Codex CLI · Team 2"), it => it.className === "banner")[0];
+  assert.match(text(banner), /^Enter the code to finish signing in\\.Device codeABCD-1234/);
+  assert.equal(all(card("Codex CLI"), it => it.className === "banner").length, 0);
+  await press(banner, "Open sign-in page ↗");
+  assert.deepEqual(opened, [["ui/open-link", {url: "device://sign-in"}]]);
+
+  reply = () => snapshot(fixture().map(it => it.base_provider === "codex" ? {...it, is_default: it.id === "codex:team2"} : it));
+  await press(card("Codex CLI · Team 2"), "Set Default");
+  assert.deepEqual(lastCall(), {action: "set_default", provider: "codex", account: "codex:team2"});
+  assert.equal(text(card("Codex CLI · Team 2").querySelector("h3")), "Codex CLI · Team 2Default");
+  assert.equal(labels(card("Codex CLI")).includes("Set Default"), true);
+  assert.equal(labels(card("Codex CLI · Team 2")).includes("Set Default"), false);
+}
+
+async function verifyRemove() {
+  const before = calls.length, title = "Antigravity · Alt";
+  await press(card(title), "Remove");
+  assert.equal(calls.length, before);
+  assert.deepEqual(labels(card(title)).filter(label => /Remove|Cancel/.test(label)), ["Confirm Remove", "Cancel"]);
+  assert.equal(labels(card("Claude Code · Work")).includes("Confirm Remove"), false);
+  await press(card(title), "Cancel");
+  assert.equal(calls.length, before);
+  assert.equal(labels(card(title)).includes("Confirm Remove"), false);
+  await press(card(title), "Remove");
+  reply = () => snapshot(fixture().filter(it => it.id !== "antigravity:alt"));
+  await press(card(title), "Confirm Remove");
+  assert.deepEqual(lastCall(), {action: "remove", provider: "antigravity", account: "antigravity:alt"});
+  assert.equal(card(title), undefined);
+  assert.equal(cards().length, 5);
+}
+
+function verifyQuotaAndTasks() {
+  const pills = () => byId("usage-summary").children.slice(1).map(pill => [text(pill.children[1]), pill.dataset.alt, pill.dataset.extra]);
+  const headings = () => byId("usage-details").children.map(section => text(section.children[0]));
+  // Only a provider's default account keeps its full meters in the strip.
+  accounts = {...accounts, defaults: {...accounts.defaults, codex: "codex:team2"}};
+  renderQuota();
+  assert.deepEqual(pills(), [["Claude", "false", "false"], ["primary", "true", "false"], ["Codex · Team 2", "false", "false"],
+    ["Gemini", "false", "false"], ["AGY 3P", "false", "true"], ["alt", "true", "false"], ["alt", "true", "true"]]);
+  assert.deepEqual(headings(), ["Claude source", "Codex source", "Codex · Team 2 sourceteam2Default", "Antigravity · GeminiDefault",
+    "AGY 3P sourceDefault", "Gemini Alt sourcealt", "AGY Alt sourcealt"]);
+  // With no saved choice, the primary profile is the default. A flag on the entry itself wins.
+  accounts = {...accounts, defaults: undefined};
+  renderQuota();
+  assert.deepEqual(pills().slice(1, 3), [["Codex", "false", "false"], ["team2", "true", "false"]]);
+  quota.providers = [usage("codex", "codex", "Codex", {is_default: false}), usage("codex:team2", "codex", "Codex", {is_default: true})];
+  renderQuota();
+  assert.deepEqual(pills().map(pill => pill[1]), ["true", "false"]);
+  assert.deepEqual(headings(), ["Codex source", "Codex sourceteam2Default"]);
+  // The Antigravity Claude pool gives way to any Claude Code account on a narrow strip.
+  for (const [id, extra] of [["claude_code:work", "true"], ["codex", "false"]]) {
+    quota.providers = [usage(id, "claude", "Claude"), usage("agy_claude:alt", "claude", "AGY 3P")];
+    renderQuota();
+    assert.equal(byId("usage-summary").children.at(-1).dataset.extra, extra);
+  }
+
+  const badge = task => [taskProvider(task), taskBadge(task).className, text(taskBadge(task))];
+  assert.deepEqual(badge({provider: "claude", source_kind: "agy_claude", source_badge: "AGY Claude"}),
+    ["claude", "pill provider-badge provider-claude", "AGY Claude"]);
+  assert.deepEqual(badge({source_kind: "agy_claude"}), ["claude", "pill provider-badge provider-claude", "AGY Claude"]);
+  assert.deepEqual(badge({provider: "agy_claude"}), ["claude", "pill provider-badge provider-claude", "Claude"]);
+  assert.deepEqual(badge({provider: "claude", source_kind: "claude_code", source_badge: "Claude Code"}).slice(1),
+    ["pill provider-badge provider-claude", "Claude Code"]);
+  assert.deepEqual(badge({source_kind: "codex_cli"}), ["codex", "pill provider-badge provider-codex", "Codex"]);
+  const sample = demoTasks();
+  assert.deepEqual(sample.filter(task => task.source_kind === "agy_claude").map(task => [task.provider, task.source_badge]),
+    [["claude", "AGY Claude"]]);
+  assert.equal(sample[0].account_id, "codex:team2");
+
+  const account = (config, task) => {
+    const pairs = configuration(config, task).children[0].children;
+    const at = pairs.findIndex(it => it.tag === "dt" && text(it) === "Account");
+    return at < 0 ? null : text(pairs[at + 1]);
+  };
+  assert.equal(account({task_id: "a", account_label: "Team 2", account_id: "codex:team2"}), "Team 2 · codex:team2");
+  assert.equal(account({task_id: "a", account_label: "dev@example.com", account_id: "codex"}), "dev@example.com");
+  assert.equal(account({task_id: "a", account_id: "claude_code:work"}), "claude_code:work");
+  assert.equal(account({task_id: "a", account_id: "codex"}), null);
+  assert.equal(account({task_id: "a"}, {account_label: "Work", account_id: "claude_code:work"}), "Work · claude_code:work");
+}
+
+async function verifyPreview() {
+  preview = true;
+  calls.length = 0;
+  accounts = demoAccounts(false);
+  quota = demoQuota();
+  const ids = () => accounts.items.map(it => it.id);
+  const defaults = () => accounts.items.filter(it => it.is_default).map(it => it.id);
+  const compact = () => (renderQuota(), byId("usage-summary").children.slice(1).map(pill => text(pill.children[1]) + pill.dataset.alt));
+  assert.deepEqual(compact(), ["Claudefalse", "Codexfalse", "team2true", "Geminifalse", "AGY 3Pfalse"]);
+  assert.deepEqual(ids(), ["claude_code", "codex", "codex:team2", "antigravity"]);
+  await accountAction("add", "", {provider: "claude_code", label: "Work"});
+  assert.deepEqual(ids(), ["claude_code", "claude_code:work", "codex", "codex:team2", "antigravity"]);
+  assert.deepEqual([accounts.connected_count, accounts.total_count, acctForm], [3, 5, null]);
+  await accountAction("add", "", {provider: "claude_code", label: "Work"});
+  assert.equal(acctMsg[""].message, "claude_code:work already exists.");
+  assert.equal(accounts.items.length, 5);
+
+  await accountAction("set_default", "codex:team2", {provider: "codex", account: "codex:team2"});
+  assert.deepEqual(defaults(), ["claude_code", "codex:team2", "antigravity"]);
+  assert.deepEqual(compact(), ["Claudefalse", "primarytrue", "Codex · Team 2false", "Geminifalse", "AGY 3Pfalse"]);
+  await accountAction("login", "antigravity", {provider: "antigravity", account: "antigravity", auth_mode: "device_auth"});
+  assert.deepEqual([acctMsg.antigravity.device_code, acctMsg.antigravity.url, accounts.connected_count], ["CYGN-2026", location.href, 3]);
+  await accountAction("login", "claude_code:work", {provider: "claude_code", account: "claude_code:work"});
+  await accountAction("refresh", "antigravity", {provider: "antigravity", account: "antigravity"});
+  assert.equal(accounts.connected_count, 4);
+  await accountAction("logout", "claude_code:work", {provider: "claude_code", account: "claude_code:work"});
+  assert.equal(accounts.connected_count, 3);
+  await accountAction("remove", "codex:team2", {provider: "codex", account: "codex:team2"});
+  assert.deepEqual(ids(), ["claude_code", "claude_code:work", "codex", "antigravity"]);
+  assert.deepEqual(defaults(), ["claude_code", "codex", "antigravity"]);
+  assert.deepEqual(compact(), ["Claudefalse", "Codexfalse", "Geminifalse", "AGY 3Pfalse"]);
+  assert.deepEqual([calls.length, cards().length], [0, 4]);
+}
+
+(async () => {
+  await verifyCards();
+  await verifyAdd();
+  await verifyDeviceAuthAndDefault();
+  await verifyRemove();
+  verifyQuotaAndTasks();
+  await verifyPreview();
+})().catch(error => { process.stderr.write(String(error.stack)); process.exitCode = 1; });
+"""
+        result = run_node_fixture(harness + code + assertions)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_monitor_project_groups_sheets_and_polling(self):
