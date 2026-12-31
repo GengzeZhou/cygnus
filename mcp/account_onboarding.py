@@ -37,7 +37,7 @@ DEVICE_LOGIN_ARGS = {
     "codex": ("login", "--device-auth"),
     "antigravity": ("login", "--no-browser"),
 }
-AUTH_MODES = ("browser", "device_auth")
+AUTH_MODES = ("browser", "device_auth", "api_key")
 LOGOUT_ARGS = {"claude_code": ("auth", "logout"), "codex": ("logout",), "antigravity": ("logout",)}
 PROFILES_FILE = "account_profiles.json"
 PROFILE_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -702,17 +702,17 @@ def reap_login(proc, stop_reading):
 
 def login_message(base, auth_mode, command):
     if auth_mode == "browser":
-        return "Browser sign-in opened. Complete login in your browser, then click Verify Status."
+        return "Browser sign-in opened. Complete login in your browser, then click Verify."
     if base == "codex":
-        return "Device sign-in started. Open the URL, enter the code, then click Verify Status."
+        return "Device sign-in started. Open the URL, enter the code, then click Verify."
     # These flows read an authorization code from the terminal when the browser is on another machine.
     return f"To sign in from another machine, run this in a terminal and paste the code it asks for: {command}"
 
 
 def launch_login(account_id, *, state_root=None, auth_mode="browser"):
     base, _ = split_account_id(account_id)
-    if auth_mode not in AUTH_MODES:
-        raise ValueError("auth_mode must be browser or device_auth")
+    if auth_mode not in ("browser", "device_auth"):
+        raise ValueError("auth_mode must be browser, device_auth, or api_key")
     env = build_env()
     binary = find_account_binary(base, env)
     item = account_item(account_id, binary, state_root=state_root)
@@ -774,6 +774,36 @@ def launch_login(account_id, *, state_root=None, auth_mode="browser"):
         "url": url[0].rstrip(").,;]") if url else None, "device_code": code[1] if code else None,
         "message": login_message(base, auth_mode, command),
     }
+
+
+def login_with_api_key(account_id, api_key, *, state_root=None):
+    """Sign a Codex account in with an API key. The key goes to the CLI's stdin and nowhere else."""
+    base, _ = split_account_id(account_id)
+    if base != "codex":
+        raise ValueError("API key sign-in in Studio is only supported for Codex CLI")
+    key = nonempty_string(api_key)
+    if key is None:
+        raise ValueError("api_key must be a non-empty string")
+    env = build_env()
+    binary = find_account_binary("codex", env)
+    details = {"provider": "codex", "account_id": account_id, "auth_mode": "api_key"}
+    if not binary:
+        return {**details, "launched": False, "command": account_item(account_id, binary)["install_command"],
+                "message": "CLI is not installed yet. Run the install command first."}
+    try:
+        result = subprocess.run(
+            [binary, "login", "--with-api-key"], input=key + "\n",
+            env=account_env(account_id, state_root=state_root, base_env=env), cwd=tempfile.gettempdir(),
+            capture_output=True, encoding="utf-8", errors="replace", timeout=15.0,
+        )
+        failed = result.returncode != 0
+    except (OSError, subprocess.TimeoutExpired):
+        failed = True
+    if failed:
+        # The CLI can echo its input, so its output and any exception detail stay out of the message.
+        raise ValueError("Codex rejected the API key or could not complete sign-in.")
+    return {**details, "launched": True, "signed_in": True, "url": None, "device_code": None, "command": None,
+            "message": "API key saved and verified."}
 
 
 def logout(account_id, *, state_root=None):

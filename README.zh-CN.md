@@ -98,7 +98,7 @@ py -3 scripts/install.py
 ### 连接第一个本地账号
 
 1. 重新加载 Antigravity，在 **Customizations > Installed** 下找到 **Cygnus**。从侧栏打开 Studio，或调用 `cygnus_monitor(view="tasks")`。
-2. 首次进入且尚未连接任何账号时，点击欢迎横幅上的 **Set Up Accounts**。在 **Accounts（账号）** 页按指引安装所需的 CLI，点击 **Sign In in Browser** 完成浏览器 OAuth 登录，再点击 **Verify Status**。可按同样步骤连接另一款本地 CLI。通过 SSH 或在无图形界面的主机上，可点击 **Device Code / SSH** 获取登录链接和一次性验证码。要为同一提供方添加第二个账号，点击 **+ Add Account**，详见[同一提供方的多个账号](#同一提供方的多个账号)。
+2. 首次进入且尚未连接任何账号时，点击欢迎横幅上的 **Set Up Accounts**。在 **Accounts（账号）** 页按指引安装所需的 CLI，点击 **Sign In in Browser** 完成浏览器 OAuth 登录，再点击 **Verify**。可按同样步骤连接另一款本地 CLI。通过 SSH 或在无图形界面的主机上，可点击 **Device Code** 获取登录链接和一次性验证码。要为同一提供方添加第二个账号，点击该提供方卡片上的 **+ Add Account**，详见[同一提供方的多个账号](#同一提供方的多个账号)。
 3. 请 Gemini 在项目目录中用 `provider: "auto"` 派发一项小任务。在 **Tasks** 中查看进度。收到完成通知后，Gemini 即可检查代码差异并运行约定的测试。
 
 安装器将原生插件放入 `~/.gemini/config/plugins/cygnus`，并备份发生改动的共享 JSON 配置。安装 Codex CLI 后，可运行 `python3 scripts/doctor.py`（Windows 使用 `py -3 scripts/doctor.py`），检查已安装的文件、Git、Codex 可执行文件和 MCP 握手。
@@ -128,7 +128,7 @@ python3 scripts/install.py --uninstall
 | **Swarm（群组）** | 调用 `cygnus_monitor(view="swarm")` 打开 Antigravity 原生 Swarm 消息板。16 位像素风格的 Swan Pond 用天鹅代表各个智能体。可切换到 **Mentions** 查看提及关系，或逐条回放消息。点击池中的天鹅或 Agent View Wall 上的智能体可打开会话。在对话面板中，此页只显示当前会话的 Swarm；可通过 **Past swarms** 查看以前的 Swarm，再点击 **← Current session** 返回。 |
 | **Tasks（任务）** | 在同一目录浏览托管的 Codex 工作树、本地 Claude Code 会话、通过 Antigravity CLI 运行的 Claude 任务（**AGY Claude**），以及 Antigravity 中的 Claude 和 Gemini 会话。打开会话可查看提示词、活动、模型、推理强度、用量和执行账号，还可给会话评分或取消运行中的托管任务。 |
 | **Analytics（分析）** | 按提供方、模型和推理强度比较会话数、耗时、token 用量、返工情况和评分。历史记录保留失败任务，汇总时会将其排除。 |
-| **Accounts（账号）** | 连接并验证 Claude Code、Codex CLI 和 Antigravity，每个账号一张卡片。卡片显示 CLI 安装情况、登录状态、订阅详情和该账号的 5h / 7d 配额。可通过浏览器或设备验证码登录，点击 **Set Default** 设为默认、**Sign Out** 退出登录，或用 **+ Add Account** 和 **Remove** 添加、移除额外账号。 |
+| **Accounts（账号）** | 连接并验证 Claude Code、Codex CLI 和 Antigravity，每个提供方一张卡片，列出该 CLI 的全部账号。每个账号一行，显示登录状态、订阅详情和该账号自己的 5h / 7d 配额，便于并排比较。点击 **Use as Default** 切换当前使用的账号。可通过浏览器、设备验证码登录，Codex 还可使用 API Key 登录。点击 **Sign Out** 退出登录，或用 **+ Add Account** 和 **Remove** 添加、移除额外账号。 |
 
 点击顶栏的 **Plan Usage（套餐用量）**，即可比较**Claude Code**、**Codex CLI**、**Antigravity Gemini** 和 **Antigravity 第三方模型（AGY 3P）** 四个来源的 **5h / 7d** 配额窗口。可在 **Used %（已用）** 和 **Left %（剩余）** 之间切换，也可以点击 **Refresh** 查询本地 CLI。额外账号各占一行，**Default** 标记表示该提供方优先使用的账号。顶栏中，同一提供方的其他账号只显示峰值用量。每个来源最近一次报告的窗口保存在 `quota.json`，超过一小时的读数会标为过期。
 
@@ -164,7 +164,7 @@ Antigravity 预加载全部 8 个工具。派发和续接在后台运行，其�
 | `cygnus_status` | 指定 `task_id`，或用 `limit`（默认 20）列出近期任务。 | 需要时查询一次进度或诊断快照。 |
 | `cygnus_cancel` | `task_id`。 | 停止运行中的本地 CLI 任务及其子进程。 |
 | `cygnus_cleanup_worktree` | `task_id`。可选 `delete_branch` 和 `force`，均默认为 `false`。 | 审查并集成后移除托管工作树。强制清理可能丢弃本地更改、删除未合并的分支。 |
-| `cygnus_accounts` | 可选 `action`，取值为 `status`（默认）、`refresh`、`login`、`add`、`set_default`、`logout` 或 `remove`。其余操作需要指定 `provider` 为 `claude_code`、`codex` 或 `antigravity`，或用 `account` 指明唯一的配置。`account` 可以是配置名如 `team2`、`default`，或账号 ID 如 `codex:team2`。可选新建配置时的 `label`，以及 `auth_mode`，取值为 `browser`（默认）或 `device_auth`。 | 查看订阅状态、刷新账号与配额读数、启动浏览器或设备验证码登录、退出登录，以及添加、移除账号配置或选择默认账号。 |
+| `cygnus_accounts` | 可选 `action`，取值为 `status`（默认）、`refresh`、`login`、`add`、`set_default`、`logout` 或 `remove`。其余操作需要指定 `provider` 为 `claude_code`、`codex` 或 `antigravity`，或用 `account` 指明唯一的配置。`account` 可以是配置名如 `team2`、`default`，或账号 ID 如 `codex:team2`。可选新建配置时的 `label`，以及 `auth_mode`，取值为 `browser`（默认）、`device_auth` 或 `api_key`（仅 Codex，需同时传入 `api_key` 参数）。 | 查看订阅状态、刷新账号与配额读数、启动浏览器或设备验证码登录、用 API Key 登录 Codex、退出登录，以及添加、移除账号配置或选择默认账号。 |
 | `cygnus_monitor` | 可选 `view`（`swarm`、`tasks` 或 `analytics`），以及 `task_id`、`limit`、`include_detail`、`refresh_quota`、`swarm_id`、`swarm_member`、`replay_seq`、`replay_before`。Studio 还会传入 `surface` 和 `conversation_id`，将 Swarm 页限定在当前会话。 | 打开 Studio，或获取结构化快照、指定任务详情或一段消息板记录。打开 Studio 后可点击 **Accounts** 进入账号页。 |
 
 ### 本地路由如何选择订阅
@@ -183,12 +183,15 @@ Antigravity 预加载全部 8 个工具。派发和续接在后台运行，其�
 
 | 步骤 | Studio（**Accounts** 页） | 工具调用 |
 | --- | --- | --- |
-| 添加配置 | 点击 **+ Add Account**，选择提供方，可填写名称，再点击 **Create Profile** | `cygnus_accounts(action="add", provider="codex", label="Team 2")` |
+| 添加配置 | 点击该提供方卡片上的 **+ Add Account**，可填写名称，再点击 **Add & Sign In**，或点击 **Create Slot** 稍后再登录 | `cygnus_accounts(action="add", provider="codex", label="Team 2")` |
 | 登录 | **Sign In in Browser** | `cygnus_accounts(action="login", provider="codex", account="codex:team2")` |
-| 通过 SSH 登录 | 点击 **Device Code / SSH**，打开链接并输入验证码 | `cygnus_accounts(action="login", provider="codex", account="codex:team2", auth_mode="device_auth")` |
-| 设为优先账号 | **Set Default** | `cygnus_accounts(action="set_default", provider="codex", account="codex:team2")` |
+| 通过 SSH 登录 | 点击 **Device Code**，打开链接并输入验证码 | `cygnus_accounts(action="login", provider="codex", account="codex:team2", auth_mode="device_auth")` |
+| 用 API Key 登录（仅 Codex） | 点击 **API Key**，粘贴密钥，再点击 **Save Key** | `cygnus_accounts(action="login", provider="codex", account="codex:team2", auth_mode="api_key", api_key="sk-...")` |
+| 设为优先账号 | **Use as Default** | `cygnus_accounts(action="set_default", provider="codex", account="codex:team2")` |
 | 退出登录 | **Sign Out** | `cygnus_accounts(action="logout", provider="codex", account="codex:team2")` |
 | 删除配置 | 点击 **Remove**，再点击 **Confirm Remove** | `cygnus_accounts(action="remove", provider="codex", account="codex:team2")` |
+
+API Key 会通过管道交给该账号的 `codex login --with-api-key`，由 Codex CLI 保存。Cygnus 不会记录、保存或返回它。
 
 移除配置会删除其保存的登录信息。主账号不能移除。配置上有任务正在运行时，也不能移除该配置。
 

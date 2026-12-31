@@ -98,7 +98,7 @@ py -3 scripts/install.py
 ### Connect your first worker
 
 1. Reload Antigravity and find **Cygnus** under **Customizations > Installed**. Open Studio from the side panel or call `cygnus_monitor(view="tasks")`.
-2. With zero accounts connected, choose **Set Up Accounts** on the welcome banner. In **Accounts**, follow the CLI installation instructions for your provider, then choose **Sign In in Browser**. Complete the provider's OAuth flow and select **Verify Status**. Repeat for the other local CLI to enable routing between them. On an SSH or headless host, choose **Device Code / SSH** to get a sign-in URL and one-time code instead. To add a second account for a provider, choose **+ Add Account**. See [Multiple accounts per provider](#multiple-accounts-per-provider).
+2. With zero accounts connected, choose **Set Up Accounts** on the welcome banner. In **Accounts**, follow the CLI installation instructions for your provider, then choose **Sign In in Browser**. Complete the provider's OAuth flow and select **Verify**. Repeat for the other local CLI to enable routing between them. On an SSH or headless host, choose **Device Code** to get a sign-in URL and one-time code instead. To add a second account for a provider, choose **+ Add Account** on that provider's card. See [Multiple accounts per provider](#multiple-accounts-per-provider).
 3. Ask Gemini to dispatch a small task in your checkout with `provider: "auto"`. Follow the worker in **Tasks**. On wakeup, Gemini can inspect the diff and run the requested checks.
 
 The installer writes the native plugin to `~/.gemini/config/plugins/cygnus` and backs up shared JSON configuration it updates. With the Codex executable installed, run `python3 scripts/doctor.py` (or `py -3 scripts/doctor.py` on Windows) to verify the installed files, Git, Codex CLI and the MCP handshake.
@@ -128,7 +128,7 @@ Open Cygnus Studio in Antigravity's side panel or full-page view. Studio updates
 | **Swarm** | Call `cygnus_monitor(view="swarm")` to open a native Antigravity swarm board. Follow its agents in the 16-bit Swan Pond, switch to **Mentions** to trace messages, or step through posts with the replay controls. Select an agent from the pond or Agent View Wall to inspect its session. Inside a conversation, the tab shows only that session's swarm. Use **Past swarms** to inspect an earlier one and **← Current session** to return. |
 | **Tasks** | Browse managed Codex worktrees, local Claude Code sessions, Claude runs on the Antigravity CLI (**AGY Claude**), and Antigravity Claude and Gemini sessions in one catalog. Open a session for its prompt history, activity, model, effort, usage and the account it ran on. Rate a session or cancel a running managed task. |
 | **Analytics** | Compare providers, models and reasoning levels by session count, duration, tokens, rework and ratings. Failed tasks remain in history and are excluded from aggregate metrics. |
-| **Accounts** | Connect and verify Claude Code, Codex CLI and Antigravity, with one card per account. Each card shows CLI availability, sign-in state, plan details and that account's 5h / 7d quota. Sign in through the browser or with a device code, choose **Set Default**, **Sign Out**, or add and remove extra accounts with **+ Add Account** and **Remove**. |
+| **Accounts** | Connect and verify Claude Code, Codex CLI and Antigravity, with one card per provider that lists every account of that CLI. Each account row shows its sign-in state, plan details and its own 5h / 7d quota, so accounts can be compared side by side. Switch the active account with **Use as Default**. Sign in through the browser, with a device code or, for Codex, with an API key. **Sign Out**, or add and remove extra accounts with **+ Add Account** and **Remove**. |
 
 Open **Plan Usage** in the header to compare the **5h / 7d** windows across four quota sources — **Claude Code**, **Codex CLI**, **Antigravity Gemini**, and **Antigravity third-party models (AGY 3P)**. Toggle **Used %** / **Left %** or choose **Refresh** to query the CLIs. Extra accounts get their own rows, and a **Default** tag marks the account a provider prefers. In the header strip, a provider's other accounts collapse to their peak usage. Each source retains its latest reported windows in `quota.json`. Readings older than an hour are marked stale.
 
@@ -164,7 +164,7 @@ Antigravity loads all eight tools eagerly. Dispatch and resume run in the backgr
 | `cygnus_status` | `task_id`, or `limit` (default 20) for recent tasks. | Get a one-off progress or diagnostic snapshot. |
 | `cygnus_cancel` | `task_id`. | Stop a running local CLI task and its child processes. |
 | `cygnus_cleanup_worktree` | `task_id`. Optional `delete_branch` and `force`, both default `false`. | Remove the managed worktree after review and integration. Forcing cleanup can discard local changes and delete an unmerged branch. |
-| `cygnus_accounts` | Optional `action` of `status` (default), `refresh`, `login`, `add`, `set_default`, `logout` or `remove`. The other actions need a `provider` of `claude_code`, `codex` or `antigravity`, or an `account` that identifies one profile. `account` takes a profile name such as `team2`, `default`, or an ID such as `codex:team2`. Optional `label` for a new profile and `auth_mode` of `browser` (default) or `device_auth`. | Check subscription status, refresh account and quota readings, launch browser or device-code sign-in, sign out, and add, remove or choose the default among account profiles. |
+| `cygnus_accounts` | Optional `action` of `status` (default), `refresh`, `login`, `add`, `set_default`, `logout` or `remove`. The other actions need a `provider` of `claude_code`, `codex` or `antigravity`, or an `account` that identifies one profile. `account` takes a profile name such as `team2`, `default`, or an ID such as `codex:team2`. Optional `label` for a new profile and `auth_mode` of `browser` (default), `device_auth`, or `api_key` together with an `api_key` (Codex only). | Check subscription status, refresh account and quota readings, launch browser or device-code sign-in, sign Codex in with an API key, sign out, and add, remove or choose the default among account profiles. |
 | `cygnus_monitor` | Optional `view` of `swarm`, `tasks` or `analytics`, plus `task_id`, `limit`, `include_detail`, `refresh_quota`, `swarm_id`, `swarm_member`, `replay_seq` or `replay_before`. Studio also sends `surface` and `conversation_id` to limit the Swarm tab to the current session. | Open Studio or get a structured snapshot. Select **Accounts** inside Studio. Request task detail or a window of board posts as needed. |
 
 ### How local routing works
@@ -183,12 +183,15 @@ Each provider starts with its primary account, the one its CLI already uses (`cl
 
 | Step | Studio (**Accounts**) | Tool call |
 | --- | --- | --- |
-| Add a profile | **+ Add Account**, pick the provider, optionally name it, **Create Profile** | `cygnus_accounts(action="add", provider="codex", label="Team 2")` |
+| Add a profile | **+ Add Account** on the provider's card, optionally name it, then **Add & Sign In**, or **Create Slot** to sign in later | `cygnus_accounts(action="add", provider="codex", label="Team 2")` |
 | Sign in | **Sign In in Browser** | `cygnus_accounts(action="login", provider="codex", account="codex:team2")` |
-| Sign in over SSH | **Device Code / SSH**, then open the URL and enter the code | `cygnus_accounts(action="login", provider="codex", account="codex:team2", auth_mode="device_auth")` |
-| Prefer an account | **Set Default** | `cygnus_accounts(action="set_default", provider="codex", account="codex:team2")` |
+| Sign in over SSH | **Device Code**, then open the URL and enter the code | `cygnus_accounts(action="login", provider="codex", account="codex:team2", auth_mode="device_auth")` |
+| Sign in with an API key (Codex only) | **API Key**, paste the key, **Save Key** | `cygnus_accounts(action="login", provider="codex", account="codex:team2", auth_mode="api_key", api_key="sk-...")` |
+| Prefer an account | **Use as Default** | `cygnus_accounts(action="set_default", provider="codex", account="codex:team2")` |
 | Sign out | **Sign Out** | `cygnus_accounts(action="logout", provider="codex", account="codex:team2")` |
 | Delete a profile | **Remove**, then **Confirm Remove** | `cygnus_accounts(action="remove", provider="codex", account="codex:team2")` |
+
+An API key is piped to `codex login --with-api-key` for that account. The Codex CLI stores it, and Cygnus never logs, saves or returns it.
 
 Removing a profile deletes its stored sign-in. Primary accounts cannot be removed, and a profile cannot be removed while a task is running on it.
 

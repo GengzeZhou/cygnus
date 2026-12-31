@@ -317,6 +317,99 @@ if "--device-auth" in sys.argv:
                          [[["login", "--device-auth"], home], [["logout"], home]])
         self.assertIn("terminal", accounts.login_message("antigravity", "device_auth", "agy login --no-browser"))
 
+    def test_api_key_login_pipes_the_key_to_the_profile_cli(self):
+        log = self.root / "calls.jsonl"
+        secret = "sk-fixture-SECRET-0123456789"
+        cli = script_executable(self.root / "codex", f"""#!/usr/bin/env python3
+import json, os, sys
+key = sys.stdin.read()
+exposed = any(key.strip() in value for value in [*sys.argv, *os.environ.values()])
+with open({str(log)!r}, "a", encoding="utf-8") as stream:
+    stream.write(json.dumps([sys.argv[1:], os.environ.get("CODEX_HOME"), key, exposed]) + "\\n")
+""")
+        accounts.add_profile("codex", "team2", None, self.state)
+        self.env["CODEX_API_KEY"] = "sk-inherited"
+        with mock.patch.object(accounts, "find_account_binary", return_value=str(cli)) as find:
+            result = accounts.login_with_api_key("codex:team2", f"  {secret}\n", state_root=self.state)
+            primary = accounts.login_with_api_key("codex", secret, state_root=self.state)
+        self.assertEqual(find.call_args.args[0], "codex")
+        self.assertEqual(result, {
+            "provider": "codex", "account_id": "codex:team2", "auth_mode": "api_key", "launched": True, "signed_in": True,
+            "url": None, "device_code": None, "command": None, "message": "API key saved and verified.",
+        })
+        self.assertEqual((primary["account_id"], primary["signed_in"]), ("codex", True))
+        # The key reaches the CLI on stdin only, and the profile's CLI home keeps it apart from the primary account.
+        home = str(self.state / "profiles" / "codex" / "team2")
+        self.assertEqual([json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()], [
+            [["login", "--with-api-key"], home, secret + "\n", False], [["login", "--with-api-key"], None, secret + "\n", False]])
+        self.assertNotIn(secret, json.dumps([result, primary]))
+        for path in self.state.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                self.assertNotIn(secret.encode(), path.read_bytes(), path)
+
+        with mock.patch.object(accounts, "find_account_binary", return_value=str(cli)), \
+                mock.patch.object(accounts.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+            accounts.login_with_api_key("codex:team2", secret, state_root=self.state)
+        (command,), options = run.call_args
+        self.assertEqual(command, [str(cli), "login", "--with-api-key"])
+        self.assertEqual((options["input"], options["timeout"], options["capture_output"], options["env"]["CODEX_HOME"]),
+                         (secret + "\n", 15.0, True, home))
+        self.assertNotIn("CODEX_API_KEY", options["env"])
+
+    def test_api_key_login_failures_never_reveal_the_key(self):
+        log = self.root / "calls.log"
+        secret = "sk-fixture-REJECTED-9876543210"
+        cli = script_executable(self.root / "codex", f"""#!/usr/bin/env python3
+import sys
+key = sys.stdin.read().strip()
+open({str(log)!r}, "a", encoding="utf-8").write("called\\n")
+print("401 Unauthorized: " + key, flush=True)
+print("error: invalid API key " + key, file=sys.stderr)
+sys.exit(1)
+""")
+        accounts.add_profile("codex", "team2", None, self.state)
+        failure = "Codex rejected the API key or could not complete sign-in."
+        outcomes = [None, subprocess.TimeoutExpired(["codex", secret], 15.0, output=secret, stderr=secret), OSError(secret)]
+        for outcome in outcomes:
+            with self.subTest(outcome=type(outcome).__name__), \
+                    mock.patch.object(accounts, "find_account_binary", return_value=str(cli)), \
+                    self.assertRaises(ValueError) as raised:
+                if outcome is None:
+                    accounts.login_with_api_key("codex:team2", secret, state_root=self.state)
+                else:
+                    with mock.patch.object(accounts.subprocess, "run", side_effect=outcome):
+                        accounts.login_with_api_key("codex:team2", secret, state_root=self.state)
+            error = raised.exception
+            self.assertEqual(str(error), failure)
+            self.assertEqual((error.__cause__, error.__context__), (None, None))
+            self.assertNotIn(secret, repr(error) + repr(error.args))
+        self.assertEqual(log.read_text(encoding="utf-8"), "called\n")
+        for path in self.state.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                self.assertNotIn(secret.encode(), path.read_bytes(), path)
+
+        # Requests that cannot succeed are refused before any CLI runs.
+        with mock.patch.object(accounts, "find_account_binary", return_value=str(cli)), \
+                mock.patch.object(accounts.subprocess, "run") as run:
+            for account_id in ("claude_code", "antigravity"):
+                with self.assertRaisesRegex(ValueError, "^API key sign-in in Studio is only supported for Codex CLI$"):
+                    accounts.login_with_api_key(account_id, secret, state_root=self.state)
+            for value in ("", "  \n", None, 7, [secret]):
+                with self.assertRaisesRegex(ValueError, "^api_key must be a non-empty string$"):
+                    accounts.login_with_api_key("codex", value, state_root=self.state)
+            with self.assertRaisesRegex(ValueError, "Unknown account"):
+                accounts.login_with_api_key("codex:../x", secret, state_root=self.state)
+        run.assert_not_called()
+        with mock.patch.object(accounts, "find_account_binary", return_value=None):
+            missing = accounts.login_with_api_key("codex:team2", secret, state_root=self.state)
+        self.assertEqual(missing, {
+            "provider": "codex", "account_id": "codex:team2", "auth_mode": "api_key", "launched": False,
+            "command": "npm install -g @openai/codex", "message": "CLI is not installed yet. Run the install command first.",
+        })
+        with mock.patch.object(accounts, "find_account_binary", return_value=str(cli)), \
+                self.assertRaisesRegex(ValueError, "^auth_mode must be browser, device_auth, or api_key$"):
+            accounts.launch_login("codex", state_root=self.state, auth_mode="api_key")
+
 
 class QuotaTests(StateCase):
     def test_profiles_are_polled_with_their_own_environment_and_labels(self):
@@ -665,6 +758,20 @@ emit("result", result={{"conversation_id": {CID!r}, "status": "SUCCESS", "respon
 MOCK_CODEX = test_server.MOCK_CODEX.replace('session = "01234567', '''with (sync / "codex-homes.log").open("a", encoding="utf-8") as stream:
     stream.write(os.environ.get("CODEX_HOME", "") + "\\n")
 session = "01234567''', 1)
+MOCK_CODEX = MOCK_CODEX.replace('if args == ["--version"]:', '''key_login = Path(os.environ["CODEX_HOME"]) / "auth.json"
+if args == ["login", "--with-api-key"]:
+    key = sys.stdin.read().strip()
+    with (sync / "api-key-homes.log").open("a", encoding="utf-8") as stream:
+        stream.write(os.environ["CODEX_HOME"] + "\\n")
+    if not key.startswith("sk-good"):
+        print("error: invalid API key " + key, file=sys.stderr)
+        sys.exit(1)
+    key_login.write_text('{"auth_mode": "apikey"}', encoding="utf-8")
+    sys.exit(0)
+if args == ["login", "status"] and key_login.is_file():
+    print("Logged in using an API key - sk-****", file=sys.stderr)
+    sys.exit(0)
+if args == ["--version"]:''', 1)
 
 
 class MultiAccountServerTests(ServerHarness):
@@ -723,6 +830,50 @@ class MultiAccountServerTests(ServerHarness):
         self.assertEqual(removed["accounts"]["defaults"]["codex"], "codex")
         self.assertEqual([entry["id"] for entry in removed["quota"]["providers"]], ["codex"])
         self.assertFalse((self.state / "profiles" / "codex" / "team-2").exists())
+
+    def test_api_key_login_connects_the_profile_without_leaking_the_key(self):
+        good, bad = "sk-good-FIXTURE-1234567890", "sk-bad-FIXTURE-0987654321"
+        self.call("cygnus_accounts", action="add", provider="codex", label="Team 2")
+        self.mock_quota.write_text(json.dumps(test_server.DUAL_QUOTA), encoding="utf-8")
+        failure = {"error": "Codex rejected the API key or could not complete sign-in."}
+        self.assertEqual(self.call("cygnus_accounts", action="login", account="codex:team-2", auth_mode="api_key",
+                                   api_key=bad, error=True), failure)
+        login = self.call("cygnus_accounts", action="login", provider="codex", account="team-2",
+                          auth_mode="api_key", api_key=f" {good}\n")
+        self.assertEqual({key: login[key] for key in ("launched", "signed_in", "provider", "account_id", "auth_mode", "message")}, {
+            "launched": True, "signed_in": True, "provider": "codex", "account_id": "codex:team-2", "auth_mode": "api_key",
+            "message": "API key saved and verified.",
+        })
+        # The reply already carries the probed account, so Studio shows it as connected at once.
+        items = {item["id"]: item for item in login["accounts"]["items"]}
+        self.assertEqual([(items[key]["status"], items[key]["auth_method"], items[key]["account_label"])
+                          for key in ("codex:team-2", "codex")],
+                         [("connected", "api_key", "API Key"), ("connected", "chatgpt", "ChatGPT (pro)")])
+        self.assertEqual(login["accounts"], read_json(self.state / "accounts.json"))
+        self.assertIn("codex:team-2", [entry["id"] for entry in login["quota"]["providers"]])
+        home = str(self.state / "profiles" / "codex" / "team-2")
+        self.assertEqual((self.sync / "api-key-homes.log").read_text(encoding="utf-8").splitlines(), [home, home])
+        self.assertFalse((self.codex_home / "auth.json").exists())
+
+        for arguments, message in (
+            ({"provider": "claude_code", "api_key": good}, "API key sign-in in Studio is only supported for Codex CLI"),
+            ({"provider": "codex"}, "api_key must be a non-empty string"),
+            ({"provider": "codex", "api_key": "   "}, "api_key must be a non-empty string"),
+            ({"provider": "codex", "api_key": 42}, "api_key must be a non-empty string"),
+        ):
+            self.assertEqual(self.call("cygnus_accounts", action="login", auth_mode="api_key", error=True, **arguments),
+                             {"error": message})
+        self.assertIn("auth_mode must be", self.call("cygnus_accounts", action="login", provider="codex",
+                                                     auth_mode="sms", api_key=good, error=True)["error"])
+        # Neither key may reach a reply, the server log, or any file that Cygnus writes.
+        self.assertNotIn(good, json.dumps(login))
+        leaked = [str(path) for path in self.state.rglob("*") if path.is_file() and not path.is_symlink()
+                  and any(key.encode() in path.read_bytes() for key in (good, bad))]
+        self.assertEqual(leaked, [])
+        log = self.server_log()
+        self.assertIn("Tool 'cygnus_accounts' failed", log)
+        self.assertNotIn(good, log)
+        self.assertNotIn(bad, log)
 
     def test_codex_fails_over_to_another_account_with_task_context(self):
         self.call("cygnus_accounts", action="add", provider="codex", account="team2")
@@ -818,10 +969,11 @@ class MultiAccountServerTests(ServerHarness):
             self.assertEqual(tools[name]["provider"]["enum"], ["auto", "claude_code", "codex", "agy_claude"])
             self.assertEqual(tools[name]["account"]["type"], "string")
         properties = tools["cygnus_accounts"]
-        self.assertEqual(set(properties), {"action", "provider", "account", "label", "auth_mode"})
+        self.assertEqual(set(properties), {"action", "provider", "account", "label", "auth_mode", "api_key"})
         self.assertEqual(properties["action"]["enum"],
                          ["status", "refresh", "login", "add", "remove", "set_default", "logout"])
-        self.assertEqual(properties["auth_mode"]["enum"], ["browser", "device_auth"])
+        self.assertEqual(properties["auth_mode"]["enum"], ["browser", "device_auth", "api_key"])
+        self.assertEqual(properties["api_key"]["type"], "string")
 
 
 if __name__ == "__main__":

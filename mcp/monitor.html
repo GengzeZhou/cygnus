@@ -532,35 +532,27 @@ code, pre { font-size: .94em; } pre { white-space: pre-wrap; overflow-wrap: anyw
 @media (prefers-reduced-motion: reduce) {
 	*, *::before, *::after { animation: none !important; transition: none !important; }
 }
-.welcome, .acct-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; list-style: none; }
-.welcome { padding: 12px 14px; border-radius: 11px; }
+.welcome { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 12px 14px; border-radius: 11px; }
 .welcome div { flex: 1 1 220px; min-width: 0; }
 .primary-btn { background: var(--accent); border-color: var(--accent); color: var(--surface); }
-#accounts b { margin-right: 6px; color: var(--provider, var(--accent)); font-variant-numeric: tabular-nums; }
-.acct-steps, .acct-form { margin: 0 0 12px; padding: 9px 14px; border-radius: 9px; }
-.acct-form input { flex: 1 1 140px; min-width: 0; }
-.acct-head .pill { margin-left: 6px; }
+#accounts .banner { margin: 0; }
+#accounts input { flex: 1 1 140px; min-width: 0; }
 #accounts .cancel { height: 28px; }
-.acct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; align-items: start; }
-.acct-card, .acct-card :is(ol, li, details[open]) { display: grid; align-content: start; gap: 10px; margin: 0; padding: 0; min-width: 0; }
-.acct-card { container-type: inline-size; position: relative; overflow: hidden; padding: 16px 14px 14px; }
-.acct-card::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--provider); }
-.acct-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 10px;
-	word-break: normal; overflow-wrap: break-word; }
-.acct-head p { line-height: 1.35; }
-@container (width < 340px) {
-	.acct-head { grid-template-columns: auto minmax(0, 1fr); }
-	.acct-head .status { grid-column: 2; justify-self: start; }
-}
-.acct-card dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; font-size: 12px; }
-.acct-card :is(dt, dd) { padding: 5px 0; border-top: 1px solid var(--line); overflow-wrap: break-word; }
-.acct-card :is(dt, small, summary) { color: var(--secondary); }
-.acct-card summary { cursor: pointer; font-size: 12px; width: fit-content; }
 #accounts .row { flex-wrap: wrap; }
+.acct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 12px; align-items: start; }
+.acct-card, .acct-slot { display: grid; align-content: start; gap: 10px; margin: 0; min-width: 0; }
+.acct-card { position: relative; overflow: hidden; padding: 16px 14px 14px; }
+.acct-card::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--provider); }
+.acct-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.acct-head > div { flex: 1 1 130px; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.acct-slot { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
+.acct-slot.on { border-color: var(--provider); background: color-mix(in srgb, var(--provider) 7%, transparent); }
+.on .dot { background: var(--provider); outline: 2px solid var(--provider); outline-offset: 2px; }
 .cmd { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 6px; }
-.cmd small { grid-column: 1 / -1; margin-top: 2px; font-size: 11px; }
-.cmd code { min-height: 28px; padding: 5px 9px; border-radius: 7px; background: var(--subtle); font-size: 11.5px;
+.cmd small { grid-column: 1 / -1; margin-top: 2px; font-size: 11px; color: var(--secondary); }
+.cmd code { padding: 5px 9px; border-left: 2px solid var(--muted); background: var(--subtle); font-size: 11.5px;
 	line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd.sh code::before { content: "$ "; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -3739,7 +3731,7 @@ function render() {
 }
 
 const acctMsg = {};
-let acctBusy = "", acctKey, acctForm = null, acctConfirmRemove = "";
+let acctBusy = "", acctKey, acctForm = null, acctOpen = "";
 const openExternalLink = url => request("ui/open-link", {url}).catch(() => showNotice(url));
 const acctBase = it => it.base_provider || it.id.split(":")[0];
 function el(tag, cls, ...kids) {
@@ -3747,23 +3739,21 @@ function el(tag, cls, ...kids) {
 	element.append(...kids.filter(Boolean));
 	return element;
 }
-function cmdRow(command, label = "") {
+function cmdRow(command, label, shell) {
 	const copy = button("Copy", () => copyText(command).then(() => {
 		copy.textContent = "Copied";
 		setTimeout(() => { copy.textContent = "Copy"; }, 1500);
 	}, error => showNotice(error.message)));
-	return el("div", "cmd", label && node("small", "", label), node("code", "", command), copy);
+	return el("div", shell ? "cmd sh" : "cmd", node("small", "", label), node("code", "", command), copy);
 }
-const numbered = (n, title, ...rows) => el("li", "", el("strong", "", node("b", "", n + "."), title), ...rows);
 // Preview only: apply the action to the sample accounts.
 function demoAccountAction(action, id, {provider, label, auth_mode}) {
 	const a = accounts, list = a.items, it = list.find(item => item.id === id), out = {accounts: a};
 	if (action === "add") {
-		const name = label || "Account " + list.length, added = provider + ":" + name.toLowerCase().replace(/\W+/g, "");
+		const profile = (label || "account" + list.length).toLowerCase().replace(/\W+/g, ""), added = out.account_id = provider + ":" + profile;
 		if (list.some(item => item.id === added)) throw new Error(added + " already exists.");
-		const from = list.find(item => item.id === provider);
-		list.splice(list.findLastIndex(item => acctBase(item) === provider) + 1, 0, {...from, id: added,
-			label: from.label.replace(/ \(.*/, "") + " · " + name, is_default: false, removable: true, status: "signed_out"});
+		list.splice(list.findLastIndex(item => acctBase(item) === provider) + 1, 0, {...list.find(item => item.id === provider), id: added,
+			profile, display_name: label, account_label: profile + "@example.com", is_default: false, removable: true, status: "signed_out"});
 	} else if (action === "remove") {
 		list.splice(list.indexOf(it), 1);
 		quota.providers = quotaProviders().filter(entry => entry.id !== id);
@@ -3772,9 +3762,9 @@ function demoAccountAction(action, id, {provider, label, auth_mode}) {
 		a.defaults = {...a.defaults, [provider]: id};
 		for (const item of list) if (acctBase(item) === provider) item.is_default = item.id === id;
 	} else if (action === "logout") it.status = "signed_out";
-	else if (auth_mode) Object.assign(out, {message: "Enter this code on the sign-in page.", device_code: "CYGN-2026", url: location.href});
+	else if (auth_mode === "device_auth") Object.assign(out, {message: "Enter this code on the sign-in page.", device_code: "CYGN-2026", url: location.href});
 	else if (action === "login") {
-		it.status = "connected";
+		Object.assign(it, {status: "connected"}, auth_mode && {auth_method: auth_mode, account_label: "API Key"});
 		out.message = "Signed in (preview).";
 	}
 	a.connected_count = list.filter(item => item.status === "connected").length;
@@ -3784,97 +3774,102 @@ function demoAccountAction(action, id, {provider, label, auth_mode}) {
 async function accountAction(action, id = "", extra = {}) {
 	if (acctBusy) return;
 	acctBusy = (extra.auth_mode || action) + id;
-	acctConfirmRemove = "";
+	acctOpen = "";
 	delete acctMsg[id];
 	render();
+	let data;
 	try {
 		const result = preview ? {structuredContent: demoAccountAction(action, id, extra)} : await call("cygnus_accounts", {action, ...extra});
 		if (result?.isError) throw new Error(result.content?.[0]?.text || "Account request failed");
-		const data = toolPayload(result);
+		data = toolPayload(result);
 		accounts = data?.accounts || accounts;
 		acceptQuota(data?.quota);
 		if (action === "login") acctMsg[id] = data;
-		if (action === "add") acctForm = null;
+		// A saved API key leaves the page together with its form.
+		if (action === "add" || extra.api_key) acctForm = null;
 	} catch (error) {
 		acctMsg[id] = {error: 1, message: error.message};
 	}
 	acctBusy = "";
 	render();
+	return data;
 }
-function accountCard(it) {
-	const base = acctBase(it), slug = it.id.split(":")[1], provider = {claude_code: "claude", antigravity: "gemini"}[base] || "codex";
-	const ok = it.status === "connected", msg = acctMsg[it.id], busy = key => acctBusy === key + it.id;
-	const act = (action, extra) => accountAction(action, it.id, {provider: base, account: it.id, ...extra});
-	const confirmRemove = yes => () => { acctConfirmRemove = yes ? it.id : ""; render(); };
-	const [cls, text] = {connected: ["completed", "Connected"], signed_out: ["fast-pill", "Signed Out"]}[it.status] || ["failed", "CLI Not Installed"];
-	const [, title, scope] = /^(.*?) \((.+)\)$/.exec(it.label) || [0, it.label];
-	const card = el("article", "panel acct-card " + providerClass(provider), el("div", "acct-head",
-		swanAvatar({provider, name: it.id, status: ok ? "completed" : ""}, 2),
-		el("div", "", el("h3", "", title, it.is_default && node("span", "pill", "Default")),
-			el("p", "muted", scope || it.subtitle, slug && " · ", slug && node("code", "", it.id))), node("span", "status " + cls, text)));
-	const cmds = [el("div", "row",
-		it.installed && it.supports_browser_login && button(busy("login") ? "Launching…" : ok ? "Re-authenticate" : "Sign In in Browser",
-			() => act("login"), ok ? "" : "primary-btn"),
-		it.installed && base !== "claude_code" && button(busy("device_auth") ? "Requesting…" : "Device Code / SSH", () => act("login", {auth_mode: "device_auth"})),
-		button(busy("refresh") ? "Verifying…" : "Verify Status", () => act("refresh"))),
-		...[{label: "Sign in", command: it.login_command}, ...it.alt_commands || []].filter(c => c.command).map(c => cmdRow(c.command, c.label))];
-	// A sandboxed pane has no confirm dialog, so Remove asks again inline.
-	const manage = el("div", "row", it.is_default === false && button("Set Default", () => act("set_default")),
-		ok && button("Sign Out", () => act("logout")),
-		...!(it.removable ?? slug) ? [] : acctConfirmRemove !== it.id ? [button("Remove", confirmRemove(1), "cancel")]
-			: [button("Confirm Remove", () => act("remove"), "cancel confirm"), button("Cancel", confirmRemove())]);
-	let body = [el("ol", "", !it.installed && numbered(1, "Install the CLI", cmdRow(it.install_command)),
-		numbered(it.installed ? 1 : 2, "Sign in with " + (scope ? it.subtitle : "your subscription"), ...cmds)), manage];
-	if (ok) {
-		const ids = base === "antigravity" ? ["gemini", "agy_claude"].map(q => slug ? q + ":" + slug : q) : [it.id];
-		const more = el("details", "", node("summary", "", "Switch account / CLI commands"), ...cmds);
-		const facts = el("dl", "", ...[["Account", it.account_label, it.org_name], ["Plan", it.plan_type, it.auth_method],
-			["CLI", it.version], ["Expires", it.expires_at && new Date(it.expires_at).toLocaleString()]]
-			.flatMap(([k, ...v]) => v.some(Boolean) ? [node("dt", "", k), node("dd", "", v.filter(Boolean).join(" · "))] : []));
-		const bars = el("div", "usage-windows", ...quotaProviders().filter(q => ids.includes(q.id)).flatMap(q => (q.windows || []).map(w => {
+// One form is open at a time. Its node is reused so a redraw keeps half-typed text.
+function acctToggle(at, hint, actions, secret) {
+	const input = node("input"), run = action => () => action(input.value.trim());
+	input.placeholder = input.ariaLabel = hint;
+	if (secret) input.type = "password";
+	input.addEventListener("keydown", event => { if (event.key === "Enter") run(actions[0][1])(); });
+	acctForm = acctForm?.at === at ? null : Object.assign(el("div", "row banner", input,
+		...actions.map(([label, action], i) => button(label, run(action), i ? "" : "primary-btn")), button("Cancel", () => acctToggle(at))), {at});
+	render();
+	focusOn(acctForm && input);
+}
+function accountSlot(it, base) {
+	const id = it.id, slug = id.split(":")[1], ok = it.status === "connected", msg = acctMsg[id], open = key => acctOpen === key + id;
+	const toggle = key => () => { acctOpen = open(key) ? "" : key + id; render(); };
+	const act = (action, extra) => accountAction(action, id, {provider: base, account: id, ...extra});
+	const go = (label, action, extra, cls) => button(acctBusy === (extra?.auth_mode || action) + id ? label + "…" : label, () => act(action, extra), cls);
+	const title = ok && it.account_label || it.display_name || (slug ? it.profile : "Primary Account");
+	// Antigravity profiles pair a Gemini and a Claude quota entry.
+	const ids = base === "antigravity" ? ["gemini", "agy_claude"].map(q => slug ? q + ":" + slug : q) : [id];
+	const pools = ok ? quotaProviders().filter(q => ids.includes(q.id) && q.windows?.length) : [];
+	// An account is spent once every pool it draws on has a window with nothing left.
+	const spent = pools[0] && pools.every(q => q.windows.some(w => !(w.remaining_percent > 0)));
+	const signIn = (first, cls) => [go(first, "login", 0, cls), base !== "claude_code" && go("Device Code", "login", {auth_mode: "device_auth"}),
+		base === "codex" && button("API Key", () => acctToggle(id, "sk-...", [["Save Key",
+			api_key => api_key ? act("login", {auth_mode: "api_key", api_key}) : focusOn(acctForm.firstChild)]], 1))];
+	const slot = el("section", "acct-slot" + (it.is_default && ok ? " on" : ""), el("div", "acct-head", node("i", "dot"),
+		el("div", "", node("strong", "", title), el("p", "muted", slug && node("code", "", id), (ok ? [it.org_name, it.plan_type,
+			it.auth_method === "api_key" && "API Key", it.expires_at && "Expires " + new Date(it.expires_at).toLocaleString()] : [])
+			.filter(value => value && value !== title).map(value => " · " + value).join("").slice(slug ? 0 : 3))),
+		it.is_default ? node("span", "pill info", "Default") : go("Use as Default", "set_default"),
+		node("span", "status " + (ok && !spent ? "completed" : it.installed ? "fast-pill" : "failed"),
+			spent ? "0% Left" : ok ? "Connected" : it.installed ? "Signed Out" : "CLI Not Installed")),
+		pools[0] && el("div", "usage-windows", ...pools.flatMap(q => q.windows.map(w => {
 			const row = quotaWindow(w, true, new Map(), "");
 			if (ids[1]) row.firstChild.textContent = q.label + " " + w.label;
 			return row;
-		})));
-		body = [facts, bars, manage, more];
-	}
-	card.append(...body.filter(e => e.firstChild));
-	if (msg) card.append(el("div", msg.error ? "usage-error" : "banner", msg.message,
-		msg.device_code && cmdRow(msg.device_code, "Device code"),
-		msg.url && button("Open sign-in page ↗", () => openExternalLink(msg.url)), !msg.launched && msg.command && cmdRow(msg.command, "Run")));
-	return card;
+		}))),
+		el("div", "row", ...ok ? [button("Re-authenticate", toggle("auth"))] : it.installed ? signIn("Sign In in Browser", "primary-btn") : [],
+			go("Verify", "refresh"), ok && go("Sign Out", "logout"),
+			// A sandboxed pane has no confirm dialog, so Remove asks again inline.
+			...!(it.removable ?? slug) ? [] : open("remove") ? [go("Confirm Remove", "remove", 0, "cancel confirm"), button("Cancel", toggle("remove"))]
+				: [button("Remove", toggle("remove"), "cancel")]),
+		open("auth") && el("div", "row", ...signIn("Browser OAuth")), acctForm?.at === id && acctForm,
+		msg && el("div", msg.error ? "usage-error" : "banner", msg.message, msg.device_code && cmdRow(msg.device_code, "Device code"),
+			msg.url && button("Open sign-in page ↗", () => openExternalLink(msg.url)),
+			!msg.launched && msg.command && cmdRow(msg.command, "Run in a terminal", 1)));
+	slot.dataset.account = id;
+	return slot;
 }
-// One node per open form, so a redraw keeps a half-typed label.
-function accountForm() {
-	const pick = el("select", "", ...[["codex", "Codex CLI"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]]
-		.map(([value, name]) => new Option(name, value)));
-	const label = node("input"), create = () => {
-		const name = label.value.trim();
-		accountAction("add", "", {provider: pick.value, ...name && {label: name}});
-	};
-	label.placeholder = label.ariaLabel = "Label (optional)";
-	aria(pick, "Provider");
-	label.addEventListener("keydown", event => { if (event.key === "Enter") create(); });
-	return el("div", "row banner acct-form", pick, label,
-		button("Create Profile", create, "primary-btn"), button("Cancel", () => { acctForm = null; render(); }));
+function providerCard(base, name, provider, list) {
+	const first = list[0], at = "+" + base, n = list.filter(it => it.status === "connected").length;
+	const version = first?.installed && /\d+(\.\d+)+/.exec(list.find(it => it.version)?.version);
+	const add = mode => label => accountAction("add", at, {provider: base, ...label && {label}}).then(data =>
+		mode && data?.account_id && accountAction("login", data.account_id, {provider: base, account: data.account_id, auth_mode: mode}));
+	return first && el("article", "panel acct-card " + providerClass(provider), el("div", "acct-head",
+		swanAvatar({provider, name: base, status: n ? "completed" : ""}, 2), el("div", "", node("h3", "", name), node("p", "muted", first.subtitle)),
+		version && node("span", "pill", "v" + version[0]),
+		node("span", "status " + (!first.installed ? "failed" : n < list.length ? "fast-pill" : "completed"),
+			first.installed ? (n < list.length ? n + " / " : "") + list.length + " Connected" : "CLI Not Installed"),
+		first.installed && button("+ Add Account", () => acctToggle(at, "Account label (e.g. work, team2)", [["Add & Sign In", add("browser")],
+			...base === "codex" ? [["Add with Device Code", add("device_auth")]] : [], ["Create Slot", add()]]))),
+		!first.installed && cmdRow(first.install_command, "Install the CLI, then click Verify", 1),
+		acctForm?.at === at && acctForm, acctMsg[at] && node("p", "usage-error", acctMsg[at].message), ...list.map(it => accountSlot(it, base)));
 }
 function renderAccounts() {
-	const a = accounts, key = JSON.stringify([a, quotaProviders(), quotaMode, acctBusy, acctMsg, !acctForm, acctConfirmRemove]);
+	const a = accounts, key = JSON.stringify([a, quotaProviders(), quotaMode, acctBusy, acctMsg, acctForm?.at, acctOpen]);
 	if (key === acctKey) return;
 	acctKey = key;
 	const all = button(acctBusy === "refresh" ? "Verifying…" : "↻ Verify All Accounts", () => accountAction("refresh"));
-	all.disabled = !!acctBusy;
-	const add = button("+ Add Account", () => {
-		acctForm ||= accountForm();
-		render();
-		focusOn(acctForm.querySelector("input"));
-	});
 	const focused = acctForm?.contains(document.activeElement) && document.activeElement;
+	for (const control of [all, ...acctForm?.querySelectorAll("button") || []]) control.disabled = !!acctBusy;
 	byId("accounts").replaceChildren(...[el("div", "section-head", el("div", "", node("h2", "", "Accounts & Subscriptions"),
-		node("p", "muted", `${a?.connected_count || 0} of ${a?.total_count || 3} subscriptions connected`)), el("div", "row", add, all)),
-		!(a?.connected_count >= a?.total_count) && el("ol", "banner acct-steps",
-			...["Install CLI", "Sign in with browser or command", "Click Verify"].map((text, i) => numbered(i + 1, text))),
-		acctForm, acctMsg[""] && node("p", "usage-error", acctMsg[""].message), el("div", "acct-grid", ...(a?.items || []).map(accountCard))].filter(Boolean));
+		node("p", "muted", `${a?.connected_count || 0} of ${a?.total_count || 3} accounts connected`)), all),
+		acctMsg[""] && node("p", "usage-error", acctMsg[""].message),
+		el("div", "acct-grid", ...[["claude_code", "Claude Code", "claude"], ["codex", "Codex CLI", "codex"], ["antigravity", "Antigravity", "gemini"]]
+			.map(group => providerCard(...group, (a?.items || []).filter(it => acctBase(it) === group[0]))))].filter(Boolean));
 	if (focused) focusOn(focused);
 }
 
@@ -4090,7 +4085,7 @@ function demoQuota(mode) {
 	const agy = {id: "agy_claude", provider: "claude", label: "AGY 3P", source: "Antigravity · Claude & GPT", plan_type: null,
 		updated_at: now, windows: [window("5h", 0, null), window("7d", 4, 561600)]};
 	const team = {...codex, id: "codex:team2", label: "Codex · Team 2", source: "Codex CLI · team2@example.com", plan_type: "team",
-		windows: [window("5h", 41, 9000, "primary"), window("7d", 12, 400000, "secondary")]};
+		windows: [window("5h", 18, 9000, "primary"), window("7d", 12, 400000, "secondary")]};
 	return {updated_at: now, providers: [claude, codex, team, gemini, agy], limit_id: "codex",
 		plan_type: codex.plan_type, windows: codex.windows};
 }
@@ -4130,15 +4125,16 @@ function demoAnalytics(sample) {
 }
 
 function demoAccounts(onboarding) {
-	const items = [["claude_code", "Claude Code", "Claude Pro / Max", "npm install -g @anthropic-ai/claude-code", "claude auth login", "claude auth status", "claude setup-token"],
-		["codex", "Codex CLI", "ChatGPT Plus / Pro", "npm install -g @openai/codex", "codex login", "codex login --device-auth", "printenv OPENAI_API_KEY | codex login --with-api-key"],
-		["antigravity", "Antigravity (Gemini & Claude)", "Google AI Pro / Ultra", "agy install", "agy acp --login", 'agy -p "/usage"'],
-	].map(([id, label, subtitle, install_command, login_command, ...alts], i) => ({id, label, subtitle, install_command, login_command,
-		is_default: true, status: onboarding ? (i % 2 ? "missing_cli" : "signed_out") : i > 1 ? "signed_out" : "connected",
-		installed: !onboarding || !(i % 2), supports_browser_login: true, version: "2.1." + i, account_label: "dev@example.com",
-		plan_type: subtitle.split(" / ")[1], alt_commands: alts.map(command => ({label: "Alt", command}))}));
-	if (!onboarding) items.splice(2, 0, {...items[1], id: "codex:team2", label: "Codex CLI · Team 2", is_default: false, removable: true, account_label: "team2@example.com", plan_type: "Team"});
-	return {connected_count: onboarding ? 0 : 3, total_count: items.length, needs_onboarding: onboarding, items};
+	const items = [["claude_code", "Claude Pro / Max / Team", "npm install -g @anthropic-ai/claude-code", "Team"],
+		["codex", "ChatGPT Plus / Pro / API", "npm install -g @openai/codex", "Pro"],
+		["antigravity", "Google AI Pro / Ultra / Workspace", "agy install"],
+	].map(([id, subtitle, install_command, plan_type], i) => ({id, profile: "default", subtitle, install_command, plan_type,
+		is_default: onboarding || i !== 1, status: onboarding ? (i % 2 ? "missing_cli" : "signed_out") : "connected",
+		installed: !onboarding || !(i % 2), version: "2.1." + i, account_label: (i % 2 ? "personal" : "dev") + "@example.com"}));
+	if (!onboarding) items.splice(2, 0, {...items[1], id: "codex:team2", profile: "team2", display_name: "Team 2", is_default: true,
+		removable: true, account_label: "team2@example.com", plan_type: "Team"});
+	return {connected_count: onboarding ? 0 : 4, total_count: items.length, needs_onboarding: onboarding,
+		defaults: onboarding ? {} : {codex: "codex:team2"}, items};
 }
 function demoTasks() {
 	const entries = [

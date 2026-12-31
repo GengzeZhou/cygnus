@@ -50,6 +50,7 @@ Change accounts only when the user asks. All of these go through `cygnus_account
 | Add an isolated profile | `action: "add"`, `provider`, optional `label` (or `account` to choose the profile name) |
 | Sign in through the browser | `action: "login"`, `provider`, `account` |
 | Sign in on an SSH or headless host | `action: "login"`, `provider`, `account`, `auth_mode: "device_auth"`. Give the user the returned `url` and `device_code`. |
+| Sign Codex in with an API key | Point the user to **API Key** on that account in the **Accounts** tab. Do not ask for the key in chat. |
 | Choose a provider's default account | `action: "set_default"`, `provider`, `account` |
 | Sign out | `action: "logout"`, `provider`, `account` |
 | Delete a profile and its stored sign-in | `action: "remove"`, `provider`, `account`. Primary accounts and accounts with a running task cannot be removed. |

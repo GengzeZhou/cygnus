@@ -616,7 +616,7 @@ class ServerTests(ServerHarness):
             **refresh, "launched": True, "provider": "codex", "account_id": "codex",
             "auth_mode": "browser", "command": "codex login",
             "url": "https://example.invalid/authorize", "device_code": "TEST-1234",
-            "message": "Browser sign-in opened. Complete login in your browser, then click Verify Status.",
+            "message": "Browser sign-in opened. Complete login in your browser, then click Verify.",
         })
         self.assertIn("provider must be", self.call("cygnus_accounts", action="login", error=True)["error"])
         self.assertIn("action must be", self.call("cygnus_accounts", action="install", error=True)["error"])

@@ -628,6 +628,9 @@ verifyQuota().catch(error => { process.stderr.write(String(error.stack)); proces
     def test_monitor_manages_multiple_accounts_inline(self):
         # A sandboxed MCP App pane cannot open browser dialogs, so every account flow stays inline.
         self.assertNotRegex(self.html, r"(?<![\w.])(?:window\.)?(?:prompt|confirm|alert)\(")
+        # Account rows carry working controls, not a read-only dump of CLI commands.
+        for token in ("Switch account", "alt_commands", "login_command", "acct-steps"):
+            self.assertNotIn(token, self.html)
         script, = self.document.scripts
         code = "\n".join(script[script.index(start):script.index(end)] for start, end in (
             ("function node(", "function sourceLabel("), ("function button(", "function statusBadge("),
@@ -677,7 +680,10 @@ function showNotice(message) { throw new Error(message); }
 function render() { renderAccounts(); }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const cards = () => all(byId("accounts"), item => item.className?.startsWith("panel acct-card"));
-const card = title => cards().find(item => text(item.querySelector("h3")).replace("Default", "") === title);
+const card = title => cards().find(item => text(item.querySelector("h3")) === title);
+const slots = root => all(root, item => item.className?.startsWith("acct-slot"));
+const slot = id => slots(byId("accounts")).find(item => item.dataset.account === id);
+const byClass = (root, name) => all(root, item => item.className === name);
 const buttons = root => all(root, item => item.tag === "button");
 const labels = root => buttons(root).map(text);
 async function press(root, label) {
@@ -689,128 +695,279 @@ async function press(root, label) {
 const lastCall = () => calls.at(-1)[1];
 """
         assertions = """
-function item(id, label, extra = {}) {
+function item(id, extra = {}) {
   const [base, profile] = id.split(":");
-  return {id, base_provider: base, profile: profile || "default", is_primary: !profile, is_default: !profile, removable: !!profile,
-    label, subtitle: "Subscription", installed: true, logged_in: true, status: "connected", supports_browser_login: true,
-    account_label: id + "@example.com", login_command: base + " login", ...extra};
+  return {id, base_provider: base, profile: profile || "default", display_name: null, is_primary: !profile, is_default: !profile,
+    removable: !!profile, subtitle: base + " plan", installed: true, logged_in: true, status: "connected", version: null,
+    account_label: id + "@example.com", install_command: "install " + base, ...extra};
 }
 const window = (label, used) => ({label, used_percent: used, remaining_percent: 100 - used, resets_at: null});
 const usage = (id, provider, label, extra = {}) =>
   ({id, provider, label, source: label + " source", windows: [window("5h", 10), window("7d", 20)], ...extra});
-const snapshot = items => ({structuredContent: {accounts: {connected_count: items.filter(it => it.status === "connected").length,
+const snapshot = (items, extra = {}) => ({structuredContent: {accounts: {connected_count: items.filter(it => it.status === "connected").length,
   total_count: items.length, items,
-  defaults: Object.fromEntries(items.filter(it => it.is_default).map(it => [it.base_provider, it.id]))}}});
-const fixture = () => [item("claude_code", "Claude Code"),
-  item("claude_code:work", "Claude Code · Work", {status: "signed_out", logged_in: false}),
-  item("codex", "Codex CLI"), item("codex:team2", "Codex CLI · Team 2"),
-  item("antigravity", "Antigravity (Gemini & Claude)"), item("antigravity:alt", "Antigravity · Alt", {removable: undefined})];
+  defaults: Object.fromEntries(items.filter(it => it.is_default).map(it => [it.base_provider, it.id]))}, ...extra}});
+const signedOut = {status: "signed_out", logged_in: false};
+const fixture = () => [item("claude_code"), item("claude_code:work", {...signedOut, display_name: "Work"}),
+  item("codex", {version: "codex-cli 0.177.4"}), item("codex:team2", {version: "codex-cli 0.177.4", org_name: "Acme", plan_type: "team"}),
+  item("antigravity"), item("antigravity:alt", {removable: undefined})];
+const fullQuota = () => ({updated_at: "2026-01-01T00:00:00Z", providers: [usage("claude_code", "claude", "Claude"),
+  usage("codex", "codex", "Codex"), usage("codex:team2", "codex", "Codex · Team 2", {account_id: "codex:team2"}),
+  usage("gemini", "gemini", "Gemini"), usage("agy_claude", "claude", "AGY 3P"),
+  usage("gemini:alt", "gemini", "Gemini Alt", {account_id: "antigravity:alt"}),
+  usage("agy_claude:alt", "claude", "AGY Alt", {account_id: "antigravity:alt"})]});
+const show = items => { accounts = snapshot(items).structuredContent.accounts; render(); };
+const title = id => text(slot(id).querySelector("strong"));
+const status = id => all(slot(id), it => it.className?.startsWith("status")).map(it => [it.className, text(it)])[0];
 
 async function verifyCards() {
-  accounts = snapshot(fixture()).structuredContent.accounts;
   // The server marks the default per provider on the accounts snapshot, not on each quota entry.
-  quota = {updated_at: "2026-01-01T00:00:00Z", providers: [usage("claude_code", "claude", "Claude"),
-    usage("codex", "codex", "Codex"), usage("codex:team2", "codex", "Codex · Team 2", {account_id: "codex:team2"}),
-    usage("gemini", "gemini", "Gemini"), usage("agy_claude", "claude", "AGY 3P"),
-    usage("gemini:alt", "gemini", "Gemini Alt", {account_id: "antigravity:alt"}),
-    usage("agy_claude:alt", "claude", "AGY Alt", {account_id: "antigravity:alt"})]};
-  render();
-  assert.deepEqual(cards().map(it => text(it.querySelector("h3"))), ["Claude CodeDefault", "Claude Code · Work",
-    "Codex CLIDefault", "Codex CLI · Team 2", "AntigravityDefault", "Antigravity · Alt"]);
-  const slug = title => all(card(title).children[0], it => it.tag === "code").map(text);
-  assert.deepEqual([slug("Codex CLI · Team 2"), slug("Codex CLI")], [["codex:team2"], []]);
-  // Each card shows only its own profile's quota. Antigravity profiles pair a Gemini and a Claude entry.
-  const bars = title => all(card(title), it => it.className === "quota-label").map(text);
-  assert.deepEqual(bars("Codex CLI · Team 2"), ["5h", "7d"]);
-  assert.deepEqual(bars("Antigravity"), ["Gemini 5h", "Gemini 7d", "AGY 3P 5h", "AGY 3P 7d"]);
-  assert.deepEqual(bars("Antigravity · Alt"), ["Gemini Alt 5h", "Gemini Alt 7d", "AGY Alt 5h", "AGY Alt 7d"]);
-  assert.deepEqual(bars("Claude Code · Work"), []);
-  // Device-code sign-in is offered where the CLI supports it. Only secondary profiles can be removed.
-  for (const [title, device, manage] of [["Claude Code", false, ["Sign Out"]], ["Codex CLI", true, ["Sign Out"]],
-    ["Codex CLI · Team 2", true, ["Set Default", "Sign Out", "Remove"]], ["Antigravity · Alt", true, ["Set Default", "Sign Out", "Remove"]],
-    ["Claude Code · Work", false, ["Set Default", "Remove"]]]) {
-    assert.equal(labels(card(title)).includes("Device Code / SSH"), device, title);
-    assert.deepEqual(labels(card(title)).filter(label => /Default|Sign Out|Remove/.test(label)), manage, title);
+  quota = fullQuota();
+  show(fixture());
+  // One card per provider holds every account of that CLI as a stacked switcher row.
+  assert.deepEqual(cards().map(it => [text(it.querySelector("h3")), slots(it).map(row => row.dataset.account)]),
+    [["Claude Code", ["claude_code", "claude_code:work"]], ["Codex CLI", ["codex", "codex:team2"]],
+      ["Antigravity", ["antigravity", "antigravity:alt"]]]);
+  const head = name => card(name).children[0].children.slice(2).map(text);
+  assert.deepEqual(head("Codex CLI"), ["v0.177.4", "2 Connected", "+ Add Account"]);
+  assert.deepEqual(head("Claude Code"), ["1 / 2 Connected", "+ Add Account"]);
+  assert.equal(text(card("Codex CLI")).split("0.177.4").length, 2);
+  // A connected row is named after its signed-in identity. A signed-out one falls back to its label.
+  assert.deepEqual(["codex", "codex:team2", "claude_code:work"].map(title),
+    ["codex@example.com", "codex:team2@example.com", "Work"]);
+  assert.equal(text(slot("codex:team2").querySelector("p")), "codex:team2 · Acme · team");
+  const chip = id => all(slot(id), it => it.tag === "code").map(text);
+  assert.deepEqual([chip("codex:team2"), chip("codex")], [["codex:team2"], []]);
+  assert.deepEqual([status("codex"), status("claude_code:work")],
+    [["status completed", "Connected"], ["status fast-pill", "Signed Out"]]);
+  assert.deepEqual(slots(byId("accounts")).map(row => row.className),
+    ["acct-slot on", "acct-slot", "acct-slot on", "acct-slot", "acct-slot on", "acct-slot"]);
+  // Each row shows only its own profile's quota. Antigravity profiles pair a Gemini and a Claude entry.
+  const bars = id => byClass(slot(id), "quota-label").map(text);
+  assert.deepEqual(bars("codex"), ["5h", "7d"]);
+  assert.deepEqual(bars("codex:team2"), ["5h", "7d"]);
+  assert.deepEqual(bars("antigravity"), ["Gemini 5h", "Gemini 7d", "AGY 3P 5h", "AGY 3P 7d"]);
+  assert.deepEqual(bars("antigravity:alt"), ["Gemini Alt 5h", "Gemini Alt 7d", "AGY Alt 5h", "AGY Alt 7d"]);
+  assert.deepEqual(bars("claude_code:work"), []);
+  // Connected and signed-out rows have real controls and no terminal command rows or text inputs.
+  assert.equal(all(byId("accounts"), it => it.className?.startsWith("cmd") || ["input", "details", "select"].includes(it.tag)).length, 0);
+  for (const [id, expected] of [["claude_code", ["Re-authenticate", "Verify", "Sign Out"]],
+    ["codex", ["Re-authenticate", "Verify", "Sign Out"]],
+    ["codex:team2", ["Use as Default", "Re-authenticate", "Verify", "Sign Out", "Remove"]],
+    ["antigravity:alt", ["Use as Default", "Re-authenticate", "Verify", "Sign Out", "Remove"]],
+    ["claude_code:work", ["Use as Default", "Sign In in Browser", "Verify", "Remove"]]]) {
+    assert.deepEqual(labels(slot(id)), expected, id);
   }
 
   reply = () => snapshot(fixture());
   await press(byId("accounts"), "↻ Verify All Accounts");
   assert.deepEqual(calls.at(-1), ["cygnus_accounts", {action: "refresh"}]);
-  await press(card("Codex CLI · Team 2"), "Verify Status");
+  await press(slot("codex:team2"), "Verify");
   assert.deepEqual(lastCall(), {action: "refresh", provider: "codex", account: "codex:team2"});
-  await press(card("Claude Code · Work"), "Sign In in Browser");
+  await press(slot("claude_code:work"), "Sign In in Browser");
   assert.deepEqual(lastCall(), {action: "login", provider: "claude_code", account: "claude_code:work"});
-  await press(card("Antigravity"), "Sign Out");
+  await press(slot("antigravity"), "Sign Out");
   assert.deepEqual(lastCall(), {action: "logout", provider: "antigravity", account: "antigravity"});
 }
 
+function verifyStates() {
+  // An account with a spent window is flagged, however many other windows still have room.
+  quota = fullQuota();
+  quota.providers[1].windows = [window("5h", 3), window("7d", 100)];
+  quota.providers[3].windows = [window("7d", 100)];
+  show(fixture());
+  assert.deepEqual(status("codex"), ["status fast-pill", "0% Left"]);
+  assert.deepEqual(status("codex:team2"), ["status completed", "Connected"]);
+  // Antigravity still has its Claude pool, so one empty pool does not mark the account as spent.
+  assert.deepEqual(status("antigravity"), ["status completed", "Connected"]);
+  quota.providers[4].windows = [window("5h", 100), window("7d", 4)];
+  acctKey = null;
+  render();
+  assert.deepEqual(status("antigravity"), ["status fast-pill", "0% Left"]);
+  quota = fullQuota();
+
+  // The install command is the only terminal command on the page, shown once for a missing CLI.
+  const missing = {...signedOut, installed: false, status: "missing_cli"};
+  show([item("claude_code", signedOut), item("codex", missing), item("codex:team2", missing), item("antigravity", signedOut)]);
+  assert.deepEqual(card("Codex CLI").children[0].children.slice(2).map(text), ["CLI Not Installed"]);
+  const commands = all(byId("accounts"), it => it.className?.startsWith("cmd"));
+  assert.deepEqual(commands.map(it => [it.className, text(it.querySelector("code"))]), [["cmd sh", "install codex"]]);
+  assert.deepEqual([labels(slot("codex")), labels(slot("codex:team2"))], [["Verify"], ["Use as Default", "Verify", "Remove"]]);
+  assert.deepEqual(status("codex"), ["status failed", "CLI Not Installed"]);
+  // Each CLI offers only the sign-in modes it supports.
+  assert.equal(title("claude_code"), "Primary Account");
+  assert.deepEqual(labels(slot("claude_code")), ["Sign In in Browser", "Verify"]);
+  assert.deepEqual(labels(slot("antigravity")), ["Sign In in Browser", "Device Code", "Verify"]);
+  assert.deepEqual(card("Claude Code").children[0].children.slice(2).map(text), ["0 / 1 Connected", "+ Add Account"]);
+  show([item("codex", signedOut)]);
+  assert.deepEqual(cards().length, 1);
+  assert.deepEqual(labels(slot("codex")), ["Sign In in Browser", "Device Code", "API Key", "Verify"]);
+  show(fixture());
+}
+
 async function verifyAdd() {
-  assert.equal(all(byId("accounts"), it => it.tag === "select").length, 0);
-  await press(byId("accounts"), "+ Add Account");
-  const form = all(byId("accounts"), it => it.className === "row banner acct-form")[0];
-  const pick = form.querySelector("select"), label = form.querySelector("input");
-  assert.deepEqual(pick.children.map(option => [option.value, text(option)]),
-    [["codex", "Codex CLI"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]]);
+  const forms = () => byClass(byId("accounts"), "row banner");
+  assert.equal(forms().length, 0);
+  await press(card("Claude Code"), "+ Add Account");
+  assert.deepEqual(labels(forms()[0]), ["Add & Sign In", "Create Slot", "Cancel"]);
+  // Opening another provider's drawer moves the form into that provider's card.
+  await press(card("Codex CLI"), "+ Add Account");
+  assert.equal(forms().length, 1);
+  const form = byClass(card("Codex CLI"), "row banner")[0], label = form.querySelector("input");
+  assert.deepEqual(labels(form), ["Add & Sign In", "Add with Device Code", "Create Slot", "Cancel"]);
+  assert.equal(label.placeholder, "Account label (e.g. work, team2)");
   assert.equal(document.activeElement, label);
   // A redraw while the form is open reuses the same field, so a half-typed label survives a poll.
   label.value = "  Team 3 ";
   accounts = {...accounts, updated_at: "later"};
   render();
   assert.equal(all(byId("accounts"), it => it.tag === "input")[0], label);
-  pick.value = "codex";
-  reply = () => ({isError: true, content: [{text: "Profile codex:team3 already exists."}]});
-  await press(form, "Create Profile");
+  reply = () => ({isError: true, content: [{text: "Account codex:team-3 already exists"}]});
+  await press(form, "Create Slot");
   assert.deepEqual(lastCall(), {action: "add", provider: "codex", label: "Team 3"});
-  assert.equal(all(byId("accounts"), it => it.className === "usage-error").map(text)[0], "Profile codex:team3 already exists.");
+  assert.deepEqual(byClass(card("Codex CLI"), "usage-error").map(text), ["Account codex:team-3 already exists"]);
   assert.equal(all(byId("accounts"), it => it.tag === "input")[0], label);
 
-  label.value = "";
-  pick.value = "claude_code";
-  reply = () => snapshot([...fixture(), item("claude_code:account2", "Claude Code · Account 2", {status: "signed_out"})]);
-  label.listeners.keydown({key: "Enter"});
+  // Add & Sign In creates the profile and goes straight on to the browser sign-in for it.
+  const added = (id, extra) => [...fixture().slice(0, 4), item(id, {...signedOut, ...extra}), ...fixture().slice(4)];
+  const chain = (id, extra, login) => args => args.action === "add" ? snapshot(added(id, extra), {account_id: id})
+    : {structuredContent: {launched: true, account_id: id, ...login}};
+  let before = calls.length;
+  reply = chain("codex:team-3", {display_name: "Team 3"}, {message: "Browser sign-in opened."});
+  await press(form, "Add & Sign In");
+  assert.deepEqual(calls.slice(before).map(entry => entry[1]), [{action: "add", provider: "codex", label: "Team 3"},
+    {action: "login", provider: "codex", account: "codex:team-3", auth_mode: "browser"}]);
+  assert.equal(forms().length, 0);
+  assert.equal(title("codex:team-3"), "Team 3");
+  assert.deepEqual(byClass(slot("codex:team-3"), "banner").map(text), ["Browser sign-in opened."]);
+  assert.deepEqual(byClass(card("Codex CLI"), "usage-error"), []);
+
+  before = calls.length;
+  await press(card("Codex CLI"), "+ Add Account");
+  reply = chain("codex:account-2", {}, {message: "Enter the code.", device_code: "WXYZ-9876", url: "device://codex"});
+  await press(card("Codex CLI"), "Add with Device Code");
+  assert.deepEqual(calls.slice(before).map(entry => entry[1]), [{action: "add", provider: "codex"},
+    {action: "login", provider: "codex", account: "codex:account-2", auth_mode: "device_auth"}]);
+  assert.equal(title("codex:account-2"), "account-2");
+  assert.match(text(byClass(slot("codex:account-2"), "banner")[0]), /^Enter the code\\.Device codeWXYZ-9876/);
+
+  // Create Slot stops after adding. Enter in the label field is the same as Add & Sign In.
+  before = calls.length;
+  await press(card("Claude Code"), "+ Add Account");
+  reply = chain("claude_code:account-2", {}, {});
+  await press(card("Claude Code"), "Create Slot");
+  assert.deepEqual(calls.slice(before).map(entry => entry[1]), [{action: "add", provider: "claude_code"}]);
+  assert.equal(forms().length, 0);
+  before = calls.length;
+  await press(card("Antigravity"), "+ Add Account");
+  reply = chain("antigravity:lab", {}, {});
+  Object.assign(forms()[0].querySelector("input"), {value: "Lab"}).listeners.keydown({key: "Enter"});
   await flush();
-  assert.deepEqual(lastCall(), {action: "add", provider: "claude_code"});
-  assert.equal(cards().length, 7);
-  assert.equal(all(byId("accounts"), it => it.tag === "select").length, 0);
-  await press(byId("accounts"), "+ Add Account");
-  await press(byId("accounts"), "Cancel");
-  assert.equal(all(byId("accounts"), it => it.tag === "select").length, 0);
+  assert.deepEqual(calls.slice(before).map(entry => entry[1]), [{action: "add", provider: "antigravity", label: "Lab"},
+    {action: "login", provider: "antigravity", account: "antigravity:lab", auth_mode: "browser"}]);
+  // A failed add never starts a sign-in.
+  before = calls.length;
+  await press(card("Antigravity"), "+ Add Account");
+  reply = () => ({isError: true, content: [{text: "nope"}]});
+  await press(card("Antigravity"), "Add & Sign In");
+  assert.equal(calls.length, before + 1);
+  await press(forms()[0], "Cancel");
+  assert.equal(forms().length, 0);
+  show(fixture());
 }
 
-async function verifyDeviceAuthAndDefault() {
-  reply = () => ({structuredContent: {launched: true, provider: "codex", account_id: "codex:team2", command: "codex login --device-auth",
+async function verifySignIn() {
+  show([...fixture().slice(0, 4), item("codex:new", signedOut), ...fixture().slice(4)]);
+  reply = () => ({structuredContent: {launched: true, provider: "codex", account_id: "codex:new", command: "codex login --device-auth",
     url: "device://sign-in", device_code: "ABCD-1234", message: "Enter the code to finish signing in."}});
-  await press(card("Codex CLI · Team 2"), "Device Code / SSH");
-  assert.deepEqual(lastCall(), {action: "login", provider: "codex", account: "codex:team2", auth_mode: "device_auth"});
-  const banner = all(card("Codex CLI · Team 2"), it => it.className === "banner")[0];
-  assert.match(text(banner), /^Enter the code to finish signing in\\.Device codeABCD-1234/);
-  assert.equal(all(card("Codex CLI"), it => it.className === "banner").length, 0);
+  await press(slot("codex:new"), "Device Code");
+  assert.deepEqual(lastCall(), {action: "login", provider: "codex", account: "codex:new", auth_mode: "device_auth"});
+  const banner = byClass(slot("codex:new"), "banner")[0];
+  assert.equal(text(banner), "Enter the code to finish signing in.Device codeABCD-1234CopyOpen sign-in page ↗");
+  assert.equal(byClass(slot("codex"), "banner").length, 0);
   await press(banner, "Open sign-in page ↗");
   assert.deepEqual(opened, [["ui/open-link", {url: "device://sign-in"}]]);
+  // A flow that needs a terminal hands over the command to run, marked as a shell snippet.
+  reply = () => ({structuredContent: {launched: false, command: "agy login --no-browser", message: "Run this in a terminal."}});
+  await press(slot("antigravity"), "Re-authenticate");
+  await press(slot("antigravity"), "Device Code");
+  assert.deepEqual(all(slot("antigravity"), it => it.className === "cmd sh").map(it => text(it.querySelector("code"))),
+    ["agy login --no-browser"]);
 
+  // The API key form is a real password field that signs the account in.
+  const secret = "sk-fixture-secret-123";
+  let before = calls.length;
+  await press(slot("codex:new"), "API Key");
+  const form = byClass(slot("codex:new"), "row banner")[0], field = form.querySelector("input");
+  assert.deepEqual([field.type, field.placeholder, document.activeElement === field, labels(form)],
+    ["password", "sk-...", true, ["Save Key", "Cancel"]]);
+  await press(form, "Save Key");
+  assert.equal(calls.length, before);
+  field.value = ` ${secret} `;
+  accounts = {...accounts, updated_at: "poll"};
+  render();
+  assert.equal(byClass(slot("codex:new"), "row banner")[0].querySelector("input").value, ` ${secret} `);
+  reply = () => ({isError: true, content: [{text: "Codex rejected the API key or could not complete sign-in."}]});
+  await press(form, "Save Key");
+  assert.deepEqual(lastCall(), {action: "login", provider: "codex", account: "codex:new", auth_mode: "api_key", api_key: secret});
+  assert.deepEqual(byClass(slot("codex:new"), "usage-error").map(text), ["Codex rejected the API key or could not complete sign-in."]);
+  assert.equal(byClass(slot("codex:new"), "row banner")[0], form);
+  const keyed = [...fixture().slice(0, 4), item("codex:new", {auth_method: "api_key", account_label: "API Key"}), ...fixture().slice(4)];
+  reply = () => snapshot(keyed, {launched: true, signed_in: true, auth_mode: "api_key", message: "API key saved and verified."});
+  field.listeners.keydown({key: "Enter"});
+  await flush();
+  assert.deepEqual(lastCall(), {action: "login", provider: "codex", account: "codex:new", auth_mode: "api_key", api_key: secret});
+  // Once saved, the key is gone from the page and from every piece of Studio state.
+  assert.equal(all(byId("accounts"), it => it.tag === "input").length, 0);
+  assert.equal(acctForm, null);
+  assert.equal((text(byId("accounts")) + JSON.stringify([acctMsg, accounts, acctKey])).includes(secret), false);
+  assert.deepEqual([title("codex:new"), status("codex:new"), text(slot("codex:new").querySelector("p"))],
+    ["API Key", ["status completed", "Connected"], "codex:new"]);
+  assert.deepEqual(byClass(slot("codex:new"), "banner").map(text), ["API key saved and verified."]);
+  assert.equal(labels(slot("codex:new")).includes("API Key"), false);
+
+  // Re-authenticate opens the sign-in modes that the CLI supports, and closes again.
+  const modes = id => labels(slot(id)).filter(label => /OAuth|Device|API/.test(label));
+  assert.deepEqual(modes("codex"), []);
+  await press(slot("codex"), "Re-authenticate");
+  assert.deepEqual([modes("codex"), modes("codex:team2")], [["Browser OAuth", "Device Code", "API Key"], []]);
+  await press(slot("codex"), "Re-authenticate");
+  assert.deepEqual(modes("codex"), []);
+  await press(slot("claude_code"), "Re-authenticate");
+  assert.deepEqual(modes("claude_code"), ["Browser OAuth"]);
+  reply = () => ({structuredContent: {launched: true, message: "Browser sign-in opened."}});
+  await press(slot("claude_code"), "Browser OAuth");
+  assert.deepEqual(lastCall(), {action: "login", provider: "claude_code", account: "claude_code"});
+  assert.deepEqual(modes("claude_code"), []);
+  await press(slot("codex"), "Re-authenticate");
+  await press(slot("codex"), "API Key");
+  assert.equal(byClass(slot("codex"), "row banner")[0].querySelector("input").type, "password");
+  await press(slot("codex"), "Cancel");
+  assert.equal(all(byId("accounts"), it => it.tag === "input").length, 0);
+
+  // Use as Default switches the provider's active account in one click.
   reply = () => snapshot(fixture().map(it => it.base_provider === "codex" ? {...it, is_default: it.id === "codex:team2"} : it));
-  await press(card("Codex CLI · Team 2"), "Set Default");
+  await press(slot("codex:team2"), "Use as Default");
   assert.deepEqual(lastCall(), {action: "set_default", provider: "codex", account: "codex:team2"});
-  assert.equal(text(card("Codex CLI · Team 2").querySelector("h3")), "Codex CLI · Team 2Default");
-  assert.equal(labels(card("Codex CLI")).includes("Set Default"), true);
-  assert.equal(labels(card("Codex CLI · Team 2")).includes("Set Default"), false);
+  assert.deepEqual(["codex", "codex:team2"].map(id => [slot(id).className, labels(slot(id)).includes("Use as Default"),
+    byClass(slot(id), "pill info").map(text)]), [["acct-slot", true, []], ["acct-slot on", false, ["Default"]]]);
 }
 
 async function verifyRemove() {
-  const before = calls.length, title = "Antigravity · Alt";
-  await press(card(title), "Remove");
+  const before = calls.length, id = "antigravity:alt";
+  await press(slot(id), "Remove");
   assert.equal(calls.length, before);
-  assert.deepEqual(labels(card(title)).filter(label => /Remove|Cancel/.test(label)), ["Confirm Remove", "Cancel"]);
-  assert.equal(labels(card("Claude Code · Work")).includes("Confirm Remove"), false);
-  await press(card(title), "Cancel");
+  assert.deepEqual(labels(slot(id)).filter(label => /Remove|Cancel/.test(label)), ["Confirm Remove", "Cancel"]);
+  assert.equal(labels(slot("claude_code:work")).includes("Confirm Remove"), false);
+  await press(slot(id), "Cancel");
   assert.equal(calls.length, before);
-  assert.equal(labels(card(title)).includes("Confirm Remove"), false);
-  await press(card(title), "Remove");
-  reply = () => snapshot(fixture().filter(it => it.id !== "antigravity:alt"));
-  await press(card(title), "Confirm Remove");
-  assert.deepEqual(lastCall(), {action: "remove", provider: "antigravity", account: "antigravity:alt"});
-  assert.equal(card(title), undefined);
-  assert.equal(cards().length, 5);
+  assert.equal(labels(slot(id)).includes("Confirm Remove"), false);
+  await press(slot(id), "Remove");
+  reply = () => snapshot(fixture().filter(it => it.id !== id));
+  await press(slot(id), "Confirm Remove");
+  assert.deepEqual(lastCall(), {action: "remove", provider: "antigravity", account: id});
+  assert.equal(slot(id), undefined);
+  assert.deepEqual([cards().length, slots(byId("accounts")).length], [3, 5]);
 }
 
 function verifyQuotaAndTasks() {
@@ -866,41 +1023,65 @@ function verifyQuotaAndTasks() {
 async function verifyPreview() {
   preview = true;
   calls.length = 0;
+  assert.deepEqual(demoAccounts(true).items.map(it => [it.id, it.status, it.is_default]),
+    [["claude_code", "signed_out", true], ["codex", "missing_cli", true], ["antigravity", "signed_out", true]]);
   accounts = demoAccounts(false);
   quota = demoQuota();
   const ids = () => accounts.items.map(it => it.id);
   const defaults = () => accounts.items.filter(it => it.is_default).map(it => it.id);
   const compact = () => (renderQuota(), byId("usage-summary").children.slice(1).map(pill => text(pill.children[1]) + pill.dataset.alt));
-  assert.deepEqual(compact(), ["Claudefalse", "Codexfalse", "team2true", "Geminifalse", "AGY 3Pfalse"]);
-  assert.deepEqual(ids(), ["claude_code", "codex", "codex:team2", "antigravity"]);
-  await accountAction("add", "", {provider: "claude_code", label: "Work"});
-  assert.deepEqual(ids(), ["claude_code", "claude_code:work", "codex", "codex:team2", "antigravity"]);
-  assert.deepEqual([accounts.connected_count, accounts.total_count, acctForm], [3, 5, null]);
-  await accountAction("add", "", {provider: "claude_code", label: "Work"});
-  assert.equal(acctMsg[""].message, "claude_code:work already exists.");
-  assert.equal(accounts.items.length, 5);
-
-  await accountAction("set_default", "codex:team2", {provider: "codex", account: "codex:team2"});
-  assert.deepEqual(defaults(), ["claude_code", "codex:team2", "antigravity"]);
+  // The sample data opens on a Codex pool with two accounts, where the second one is the default.
+  assert.deepEqual(accounts.items.map(it => [it.id, it.account_label, it.plan_type, it.status]),
+    [["claude_code", "dev@example.com", "Team", "connected"], ["codex", "personal@example.com", "Pro", "connected"],
+      ["codex:team2", "team2@example.com", "Team", "connected"], ["antigravity", "dev@example.com", undefined, "connected"]]);
+  assert.deepEqual([defaults(), accounts.connected_count], [["claude_code", "codex:team2", "antigravity"], 4]);
   assert.deepEqual(compact(), ["Claudefalse", "primarytrue", "Codex · Team 2false", "Geminifalse", "AGY 3Pfalse"]);
+  render();
+  assert.deepEqual(cards().map(it => slots(it).map(row => [row.dataset.account, row.className])),
+    [[["claude_code", "acct-slot on"]], [["codex", "acct-slot"], ["codex:team2", "acct-slot on"]], [["antigravity", "acct-slot on"]]]);
+  assert.deepEqual(all(slot("codex:team2"), it => it.className === "usage-numbers").map(text), ["18% used · 82% left", "12% used · 88% left"]);
+  assert.deepEqual(card("Codex CLI").children[0].children.slice(2).map(text), ["v2.1.1", "2 Connected", "+ Add Account"]);
+
+  // Add & Sign In works on the sample data too.
+  await press(card("Claude Code"), "+ Add Account");
+  byClass(card("Claude Code"), "row banner")[0].querySelector("input").value = "Work";
+  await press(card("Claude Code"), "Add & Sign In");
+  assert.deepEqual(ids(), ["claude_code", "claude_code:work", "codex", "codex:team2", "antigravity"]);
+  assert.deepEqual([accounts.connected_count, accounts.total_count, acctForm, status("claude_code:work")[1]], [5, 5, null, "Connected"]);
+  await accountAction("add", "+claude_code", {provider: "claude_code", label: "Work"});
+  assert.equal(acctMsg["+claude_code"].message, "claude_code:work already exists.");
+  assert.equal(accounts.items.length, 5);
+  assert.deepEqual(byClass(card("Claude Code"), "usage-error").map(text), ["claude_code:work already exists."]);
+  assert.equal((await accountAction("add", "+codex", {provider: "codex", label: "Key"})).account_id, "codex:key");
+  assert.equal(status("codex:key")[1], "Signed Out");
+  await accountAction("login", "codex:key", {provider: "codex", account: "codex:key", auth_mode: "api_key", api_key: "sk-preview"});
+  assert.deepEqual([status("codex:key")[1], title("codex:key"), acctMsg["codex:key"].message], ["Connected", "API Key", "Signed in (preview)."]);
+  assert.equal(JSON.stringify([accounts, acctMsg]).includes("sk-preview"), false);
+  await accountAction("remove", "codex:key", {provider: "codex", account: "codex:key"});
+
+  await accountAction("set_default", "codex", {provider: "codex", account: "codex"});
+  assert.deepEqual(defaults(), ["claude_code", "codex", "antigravity"]);
+  assert.deepEqual(compact(), ["Claudefalse", "Codexfalse", "team2true", "Geminifalse", "AGY 3Pfalse"]);
+  await accountAction("set_default", "codex:team2", {provider: "codex", account: "codex:team2"});
   await accountAction("login", "antigravity", {provider: "antigravity", account: "antigravity", auth_mode: "device_auth"});
-  assert.deepEqual([acctMsg.antigravity.device_code, acctMsg.antigravity.url, accounts.connected_count], ["CYGN-2026", location.href, 3]);
+  assert.deepEqual([acctMsg.antigravity.device_code, acctMsg.antigravity.url, accounts.connected_count], ["CYGN-2026", location.href, 5]);
+  await accountAction("logout", "claude_code:work", {provider: "claude_code", account: "claude_code:work"});
+  assert.equal(accounts.connected_count, 4);
   await accountAction("login", "claude_code:work", {provider: "claude_code", account: "claude_code:work"});
   await accountAction("refresh", "antigravity", {provider: "antigravity", account: "antigravity"});
-  assert.equal(accounts.connected_count, 4);
-  await accountAction("logout", "claude_code:work", {provider: "claude_code", account: "claude_code:work"});
-  assert.equal(accounts.connected_count, 3);
+  assert.equal(accounts.connected_count, 5);
   await accountAction("remove", "codex:team2", {provider: "codex", account: "codex:team2"});
   assert.deepEqual(ids(), ["claude_code", "claude_code:work", "codex", "antigravity"]);
   assert.deepEqual(defaults(), ["claude_code", "codex", "antigravity"]);
   assert.deepEqual(compact(), ["Claudefalse", "Codexfalse", "Geminifalse", "AGY 3Pfalse"]);
-  assert.deepEqual([calls.length, cards().length], [0, 4]);
+  assert.deepEqual([calls.length, cards().length, slots(byId("accounts")).length], [0, 3, 4]);
 }
 
 (async () => {
   await verifyCards();
+  verifyStates();
   await verifyAdd();
-  await verifyDeviceAuthAndDefault();
+  await verifySignIn();
   await verifyRemove();
   verifyQuotaAndTasks();
   await verifyPreview();

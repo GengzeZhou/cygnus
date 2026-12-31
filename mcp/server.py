@@ -2528,8 +2528,20 @@ def handle_cygnus_accounts(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"accounts": accounts, "quota": quota}
 
     if action == "login":
-        login = account_onboarding.launch_login(target, state_root=STATE_ROOT,
-                                                auth_mode=args.get("auth_mode") or "browser")
+        auth_mode = args.get("auth_mode") or "browser"
+        if auth_mode == "api_key":
+            # The key is handed straight to the CLI and never stored, logged, or returned by Cygnus.
+            login = account_onboarding.login_with_api_key(target, args.get("api_key"), state_root=STATE_ROOT)
+            if not login["launched"]:
+                quota = load_cached_quota()
+                return {**login, "accounts": get_accounts_snapshot(quota), "quota": quota}
+            # Probe again so the snapshot in this reply already shows the account as connected.
+            quota = refresh_all_quotas(wait=True, fallback_on_error=True, local_only=True)
+            accounts = get_accounts_snapshot(quota, refresh=True)
+            if bridge := COMPOSER_BRIDGE:
+                bridge.broadcast_state()
+            return {**login, "accounts": accounts, "quota": quota}
+        login = account_onboarding.launch_login(target, state_root=STATE_ROOT, auth_mode=auth_mode)
         quota = load_cached_quota()
         return {**login, "accounts": get_accounts_snapshot(quota), "quota": quota}
 
@@ -3024,7 +3036,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         "name": "cygnus_accounts",
         "description": (
             "Check CLI account sign-in status, refresh account and quota data, launch browser or device sign-in, "
-            "sign out, and add, remove, or choose the default among isolated account profiles."
+            "sign Codex in with an API key, sign out, and add, remove, or choose the default among isolated account profiles."
         ),
         "_meta": {"ui": {"visibility": ["model", "app"]}},
         "inputSchema": {
@@ -3037,6 +3049,8 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "label": {"type": "string", "description": "Optional display name for a new profile."},
                 "auth_mode": {"type": "string", "enum": list(account_onboarding.AUTH_MODES), "default": "browser",
                               "description": "Use device_auth to sign in on an SSH or headless host."},
+                "api_key": {"type": "string",
+                            "description": "API key for Codex CLI when action='login' and auth_mode='api_key'."},
             },
         },
     },
