@@ -484,7 +484,7 @@ class MonitorTests(unittest.TestCase):
         script, = self.document.scripts
         for token in ('if ("quota" in data) acceptQuota(data.quota)', 'quota: demoQuota(params.get("quota"))',
                       'byId("usage-refresh").addEventListener("click", refreshQuota)',
-                      "function render() {\n  renderQuota();\n  renderFilterCounts();"):
+                      "function render() {\n\trenderQuota();\n\trenderFilterCounts();"):
             self.assertIn(token, script)
 
     def test_monitor_filter_tabs_have_plain_initial_labels(self):
