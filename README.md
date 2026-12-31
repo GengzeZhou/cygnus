@@ -22,7 +22,7 @@ The **Swan Pond** represents agents as swans in a cozy 16-bit pixel-art pond. Se
 
 ## Why Cygnus?
 
-- **Make the most of two subscriptions.** Use `provider: "auto"` to route new work according to each local CLI's remaining 5-hour and 7-day allowances. Local execution consumes the selected subscription's quota and uses zero Antigravity third-party generation quota.
+- **Make the most of your subscriptions.** Use `provider: "auto"` to route new work according to each local CLI's remaining 5-hour and 7-day allowances. Add more than one account per provider and Cygnus picks the account with the most headroom for each round. Local execution consumes the selected subscription's quota and uses zero Antigravity third-party generation quota.
 - **Review independent work.** Give each concurrent worker a Git worktree and branch. Gemini receives a structured report, checks the actual changes, and can send review feedback to the same session.
 - **Let Antigravity handle the wait.** Dispatch and resume run in the background. Gemini can end its turn until the result arrives, while Studio and the terminal watcher show progress without model calls.
 - **Compare outcomes.** Studio puts tokens, duration, rework and user ratings next to the model and reasoning effort used. Use the record to pick settings for similar tasks.
@@ -98,7 +98,7 @@ py -3 scripts/install.py
 ### Connect your first worker
 
 1. Reload Antigravity and find **Cygnus** under **Customizations > Installed**. Open Studio from the side panel or call `cygnus_monitor(view="tasks")`.
-2. With zero accounts connected, choose **Set Up Accounts** on the welcome banner. In **Accounts**, follow the CLI installation instructions for your provider, then choose **Sign In in Browser**. Complete the provider's OAuth flow and select **Verify Status**. Repeat for the other local CLI to enable routing between them.
+2. With zero accounts connected, choose **Set Up Accounts** on the welcome banner. In **Accounts**, follow the CLI installation instructions for your provider, then choose **Sign In in Browser**. Complete the provider's OAuth flow and select **Verify Status**. Repeat for the other local CLI to enable routing between them. On an SSH or headless host, choose **Device Code / SSH** to get a sign-in URL and one-time code instead. To add a second account for a provider, choose **+ Add Account**. See [Multiple accounts per provider](#multiple-accounts-per-provider).
 3. Ask Gemini to dispatch a small task in your checkout with `provider: "auto"`. Follow the worker in **Tasks**. On wakeup, Gemini can inspect the diff and run the requested checks.
 
 The installer writes the native plugin to `~/.gemini/config/plugins/cygnus` and backs up shared JSON configuration it updates. With the Codex executable installed, run `python3 scripts/doctor.py` (or `py -3 scripts/doctor.py` on Windows) to verify the installed files, Git, Codex CLI and the MCP handshake.
@@ -126,11 +126,11 @@ Open Cygnus Studio in Antigravity's side panel or full-page view. Studio updates
 | Studio tab | What you can do |
 | --- | --- |
 | **Swarm** | Call `cygnus_monitor(view="swarm")` to open a native Antigravity swarm board. Follow its agents in the 16-bit Swan Pond, switch to **Mentions** to trace messages, or step through posts with the replay controls. Select an agent from the pond or Agent View Wall to inspect its session. Inside a conversation, the tab shows only that session's swarm. Use **Past swarms** to inspect an earlier one and **← Current session** to return. |
-| **Tasks** | Browse managed Codex worktrees, local Claude Code sessions, and Antigravity Claude and Gemini sessions in one catalog. Open a session for its prompt history, activity, model, effort and usage. Rate a session or cancel a running managed task. |
+| **Tasks** | Browse managed Codex worktrees, local Claude Code sessions, Claude runs on the Antigravity CLI (**AGY Claude**), and Antigravity Claude and Gemini sessions in one catalog. Open a session for its prompt history, activity, model, effort, usage and the account it ran on. Rate a session or cancel a running managed task. |
 | **Analytics** | Compare providers, models and reasoning levels by session count, duration, tokens, rework and ratings. Failed tasks remain in history and are excluded from aggregate metrics. |
-| **Accounts** | Connect and verify Claude Code, Codex CLI and Antigravity. Each account card shows CLI availability, sign-in state and plan details when available. |
+| **Accounts** | Connect and verify Claude Code, Codex CLI and Antigravity, with one card per account. Each card shows CLI availability, sign-in state, plan details and that account's 5h / 7d quota. Sign in through the browser or with a device code, choose **Set Default**, **Sign Out**, or add and remove extra accounts with **+ Add Account** and **Remove**. |
 
-Open **Plan Usage** in the header to compare the **5h / 7d** windows across four quota sources — **Claude Code**, **Codex CLI**, **Antigravity Gemini**, and **Antigravity third-party models (AGY 3P)**. Toggle **Used %** / **Left %** or choose **Refresh** to query the CLIs. Each source retains its latest reported windows in `quota.json`. Readings older than an hour are marked stale.
+Open **Plan Usage** in the header to compare the **5h / 7d** windows across four quota sources — **Claude Code**, **Codex CLI**, **Antigravity Gemini**, and **Antigravity third-party models (AGY 3P)**. Toggle **Used %** / **Left %** or choose **Refresh** to query the CLIs. Extra accounts get their own rows, and a **Default** tag marks the account a provider prefers. In the header strip, a provider's other accounts collapse to their peak usage. Each source retains its latest reported windows in `quota.json`. Readings older than an hour are marked stale.
 
 For terminal monitoring, run `python3 scripts/watch.py` or `python3 scripts/watch.py --follow TASK_ID` (use `py -3` on Windows). The optional CLI status line shows active tasks below the built-in bar. MCP clients can pass `_meta.progressToken` for live `notifications/progress` or call `logging/setLevel` with `info` or `debug` for log notifications.
 
@@ -158,22 +158,43 @@ Antigravity loads all eight tools eagerly. Dispatch and resume run in the backgr
 
 | Tool | Inputs | Result or action |
 | --- | --- | --- |
-| `cygnus_dispatch` | Absolute `workdir` and either `spec` or `spec_file`. Optional `provider`, `model`, `reasoning_effort`, `permission_mode`, `fast_mode`, `task_id`, `title`, `use_worktree`, `base_ref` and `extra_writable_dirs`. | Start a local worker. Set `use_worktree: true` for concurrent work in the same repository. The branch starts from `base_ref` (default `HEAD`). |
-| `cygnus_resume` | `task_id`, or `session_id` with `workdir`, plus `feedback` or `feedback_file`. Optional `provider`, `model`, `reasoning_effort`, `permission_mode` and `fast_mode`. | Continue a reviewed task in its worktree. With `auto`, a saved task inherits its previous runner. |
+| `cygnus_dispatch` | Absolute `workdir` and either `spec` or `spec_file`. Optional `provider`, `account`, `model`, `reasoning_effort`, `permission_mode`, `fast_mode`, `task_id`, `title`, `use_worktree`, `base_ref` and `extra_writable_dirs`. | Start a local worker. Set `use_worktree: true` for concurrent work in the same repository. The branch starts from `base_ref` (default `HEAD`). |
+| `cygnus_resume` | `task_id`, or `session_id` with `workdir`, plus `feedback` or `feedback_file`. Optional `provider`, `account`, `model`, `reasoning_effort`, `permission_mode` and `fast_mode`. | Continue a reviewed task in its worktree. With `auto`, a saved task inherits its previous runner and account. |
 | `cygnus_feedback` | `task_id`, with optional `rating` (1–5), `verdict` (`accepted`, `rework`, `partial`, `rejected`, `abandoned`), `tags`, `notes`, `round` or `user_first_prompt`. | Record a session evaluation. Managed rounds also support the user's first follow-up and synchronized telemetry exports. |
 | `cygnus_status` | `task_id`, or `limit` (default 20) for recent tasks. | Get a one-off progress or diagnostic snapshot. |
 | `cygnus_cancel` | `task_id`. | Stop a running local CLI task and its child processes. |
 | `cygnus_cleanup_worktree` | `task_id`. Optional `delete_branch` and `force`, both default `false`. | Remove the managed worktree after review and integration. Forcing cleanup can discard local changes and delete an unmerged branch. |
-| `cygnus_accounts` | Optional `action` of `status` (default), `refresh` or `login`. Login requires `provider` of `claude_code`, `codex` or `antigravity`. | Check subscription status, refresh account and quota readings, or launch the provider's detached browser sign-in flow. |
+| `cygnus_accounts` | Optional `action` of `status` (default), `refresh`, `login`, `add`, `set_default`, `logout` or `remove`. The other actions need a `provider` of `claude_code`, `codex` or `antigravity`, or an `account` that identifies one profile. `account` takes a profile name such as `team2`, `default`, or an ID such as `codex:team2`. Optional `label` for a new profile and `auth_mode` of `browser` (default) or `device_auth`. | Check subscription status, refresh account and quota readings, launch browser or device-code sign-in, sign out, and add, remove or choose the default among account profiles. |
 | `cygnus_monitor` | Optional `view` of `swarm`, `tasks` or `analytics`, plus `task_id`, `limit`, `include_detail`, `refresh_quota`, `swarm_id`, `swarm_member`, `replay_seq` or `replay_before`. Studio also sends `surface` and `conversation_id` to limit the Swarm tab to the current session. | Open Studio or get a structured snapshot. Select **Accounts** inside Studio. Request task detail or a window of board posts as needed. |
 
 ### How local routing works
 
-Both dispatch and resume accept `provider: "auto" | "claude_code" | "codex"`. For a new automatic dispatch, omit `model` to compare connected subscriptions. Cygnus calculates each plan's headroom as **min(5h, 7d)** using the remaining percentages. For example, 80% left over 5h and 12% over 7d gives 12% headroom. If one window is available, it uses that value. With no reading it estimates 50%.
+Both dispatch and resume accept `provider: "auto" | "claude_code" | "codex" | "agy_claude"` and an optional `account`. For a new automatic dispatch, omit `model` to compare connected subscriptions. Cygnus calculates each plan's headroom as **min(5h, 7d)** using the remaining percentages. For example, 80% left over 5h and 12% over 7d gives 12% headroom. If one window is available, it uses that value. With no reading it estimates 50%.
 
 Cygnus chooses the plan with more headroom when the gap is at least five percentage points. When both have capacity and the gap is smaller, UI and design tasks favor Claude Code and other tasks favor Codex. A provider-specific model also selects its CLI. To request Fable for UI work explicitly, use `provider: "claude_code"` and `model: "fable"`.
 
-A saved task resumes on the same runner with its previous model and effort unless you override them. To switch CLIs, pass an explicit provider. Cygnus starts a new session in the same worktree with the original brief, prior summary and feedback, or uses a session ID you supply for the target CLI.
+A saved task resumes on the same runner and account with its previous model and effort unless you override them. To switch CLIs, pass an explicit provider. Cygnus starts a new session in the same worktree with the original brief, prior summary and feedback, or uses a session ID you supply for the target CLI.
+
+**Claude on the Antigravity CLI.** `provider: "agy_claude"` runs the task with Claude through the `agy` CLI. It draws on Antigravity's third-party quota (AGY 3P) and appears in Studio as **AGY Claude**. Automatic routing uses it only as a fallback, when every connected Claude Code and Codex account has run out of quota and AGY 3P still has some. To turn the fallback off, set `"allow_agy_claude_fallback": false` in `~/.gemini/cygnus/settings.json`.
+
+### Multiple accounts per provider
+
+Each provider starts with its primary account, the one its CLI already uses (`claude_code`, `codex`, `antigravity`). You can add isolated profiles next to it, such as `codex:team2` or `claude_code:work`. Each profile keeps its own sign-in under `~/.gemini/cygnus/profiles/<provider>/<profile>`.
+
+| Step | Studio (**Accounts**) | Tool call |
+| --- | --- | --- |
+| Add a profile | **+ Add Account**, pick the provider, optionally name it, **Create Profile** | `cygnus_accounts(action="add", provider="codex", label="Team 2")` |
+| Sign in | **Sign In in Browser** | `cygnus_accounts(action="login", provider="codex", account="codex:team2")` |
+| Sign in over SSH | **Device Code / SSH**, then open the URL and enter the code | `cygnus_accounts(action="login", provider="codex", account="codex:team2", auth_mode="device_auth")` |
+| Prefer an account | **Set Default** | `cygnus_accounts(action="set_default", provider="codex", account="codex:team2")` |
+| Sign out | **Sign Out** | `cygnus_accounts(action="logout", provider="codex", account="codex:team2")` |
+| Delete a profile | **Remove**, then **Confirm Remove** | `cygnus_accounts(action="remove", provider="codex", account="codex:team2")` |
+
+Removing a profile deletes its stored sign-in. Primary accounts cannot be removed, and a profile cannot be removed while a task is running on it.
+
+Cygnus reads quota for every signed-in account. Within a provider, a round goes to the account with the most headroom, and the default account wins when it is within five percentage points of the best one. To pin a round, pass `account` to `cygnus_dispatch` or `cygnus_resume` as an account ID (`codex:team2`), a profile name (`team2`), or `default` together with a provider. An explicit account takes precedence over the previous round, the provider and the model.
+
+A resumed task stays on the account that ran it. If that account has no quota left and another account for the same runner does, the round moves there and starts a new session that carries the task context forward.
 
 ## Collaboration workflow
 
@@ -189,8 +210,11 @@ The skills cover single-task review and parallel assignments in more detail. [Or
 ```text
 ~/.gemini/cygnus/
 ├── accounts.json
+├── account_profiles.json    # extra account profiles and each provider's default
 ├── quota.json
 ├── settings.json
+├── profiles/
+│   └── <provider>/<profile>/  # isolated CLI home for an extra account
 ├── telemetry.jsonl
 ├── telemetry.csv
 ├── report.md
