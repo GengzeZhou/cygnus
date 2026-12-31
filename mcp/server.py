@@ -114,6 +114,13 @@ PERMISSION_MODES = ("full_access", "approve_for_me", "workspace_write", "read_on
 DEFAULT_PERMISSION_MODE = "full_access"
 PERMISSION_FIELDS = ("permission_mode", "effective_permission_mode", "permission_mode_source")
 TOKEN_USAGE_FIELDS = telemetry.TOKEN_FIELDS
+ACCOUNT_FIELDS = ("account_id", "account_label")
+ACCOUNT_ACTIONS = ("status", "refresh", "login", "add", "remove", "set_default", "logout")
+TASK_SOURCES = {
+    "claude_code": ("claude_code", "Claude Code"),
+    "agy_claude": ("agy_claude", "AGY Claude"),
+    "codex": ("codex_cli", "Codex"),
+}
 
 
 def log_err(msg: str) -> None:
@@ -203,7 +210,9 @@ def detect_git_root(workdir: Path) -> Optional[Path]:
     return None
 
 
-def codex_home_dir() -> Path:
+def codex_home_dir(account_id: Optional[str] = None) -> Path:
+    if account_id and not account_onboarding.is_primary(account_id):
+        return account_onboarding.profile_dir(account_id, STATE_ROOT)
     return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
 
 
@@ -227,14 +236,16 @@ def load_settings() -> Dict[str, Any]:
     return {
         "fast_mode": bool(data.get("fast_mode", False)),
         "permission_mode": raw_mode if raw_mode in PERMISSION_MODES else DEFAULT_PERMISSION_MODE,
+        "allow_agy_claude_fallback": bool(data.get("allow_agy_claude_fallback", True)),
     }
 
 
 def save_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
     with SETTINGS_LOCK:
         current = load_settings()
-        if isinstance(updates.get("fast_mode"), bool):
-            current["fast_mode"] = updates["fast_mode"]
+        for key in ("fast_mode", "allow_agy_claude_fallback"):
+            if isinstance(updates.get(key), bool):
+                current[key] = updates[key]
         if updates.get("permission_mode") in PERMISSION_MODES:
             current["permission_mode"] = updates["permission_mode"]
         telemetry.write_meta(settings_path(), current)
@@ -276,17 +287,19 @@ def parse_codex_service_tier(path: Path) -> Optional[str]:
     return nonempty_string(config.get("service_tier"))
 
 
-def resolve_config_service_tier(workdir: Path) -> Tuple[Optional[str], Optional[str]]:
+def resolve_config_service_tier(
+    workdir: Path, account_id: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str]]:
     project_path = (detect_git_root(workdir) or workdir) / ".codex" / "config.toml"
     if project := parse_codex_service_tier(project_path):
         return project, "project_config"
-    if user := parse_codex_service_tier(codex_home_dir() / "config.toml"):
+    if user := parse_codex_service_tier(codex_home_dir(account_id) / "config.toml"):
         return user, "user_config"
     return None, None
 
 
-def resolve_config_defaults(workdir: Path) -> Dict[str, Optional[str]]:
-    user = parse_codex_config_toml(codex_home_dir() / "config.toml")
+def resolve_config_defaults(workdir: Path, account_id: Optional[str] = None) -> Dict[str, Optional[str]]:
+    user = parse_codex_config_toml(codex_home_dir(account_id) / "config.toml")
     project = parse_codex_config_toml((detect_git_root(workdir) or workdir) / ".codex" / "config.toml")
     defaults: Dict[str, Optional[str]] = {}
     for field, project_value, user_value in zip(MODEL_FIELDS, project, user):
@@ -301,7 +314,7 @@ def set_round_model(
     meta: Dict[str, Any], args: Dict[str, Any], workdir: Path, cmd: List[str],
     *, previous_settings: Optional[Dict[str, Any]] = None,
 ) -> None:
-    meta.update(resolve_config_defaults(workdir))
+    meta.update(resolve_config_defaults(workdir, meta.get("account_id")))
     previous_settings = previous_settings or {}
     for field in MODEL_FIELDS:
         override = nonempty_string(args.get(field))
@@ -336,7 +349,7 @@ def set_round_service_tier(
 ) -> None:
     override = fast_mode_override(args)
     enabled = load_settings()["fast_mode"] if override is None else override
-    config_tier, _ = resolve_config_service_tier(workdir)
+    config_tier, _ = resolve_config_service_tier(workdir, meta.get("account_id"))
     tier = "fast" if enabled else "default"
     if enabled or (config_tier or "").lower() in FAST_SERVICE_TIERS:
         cmd.extend(["-c", f'service_tier="{tier}"'])
@@ -391,10 +404,10 @@ def set_round_permission_mode(meta: Dict[str, Any], args: Dict[str, Any]) -> str
     return mode
 
 
-def find_rollout_file(session_id: str) -> Optional[Path]:
+def find_rollout_file(session_id: str, account_id: Optional[str] = None) -> Optional[Path]:
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
         return None
-    sessions = codex_home_dir() / "sessions"
+    sessions = codex_home_dir(account_id) / "sessions"
     today = datetime.date.today()
     utc_today = datetime.datetime.now(datetime.timezone.utc).date()
     recent = {day - datetime.timedelta(days=delta) for day in (today, utc_today) for delta in (0, 1)}
@@ -409,8 +422,8 @@ def find_rollout_file(session_id: str) -> Optional[Path]:
         return None
 
 
-def rollout_start_position(session_id: str) -> Optional[Tuple[str, int, int]]:
-    path = find_rollout_file(session_id)
+def rollout_start_position(session_id: str, account_id: Optional[str] = None) -> Optional[Tuple[str, int, int]]:
+    path = find_rollout_file(session_id, account_id)
     if path is not None:
         try:
             stat = path.stat()
@@ -433,9 +446,9 @@ def rollout_lines_from_end(stream: BinaryIO, start: int, end: int) -> Iterator[b
 
 
 def probe_rollout_runtime(
-    session_id: str, *, round_start: Optional[Tuple[str, int, int]] = None,
+    session_id: str, *, round_start: Optional[Tuple[str, int, int]] = None, account_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    path = find_rollout_file(session_id)
+    path = find_rollout_file(session_id, account_id)
     if path is None:
         return None
     turn = None
@@ -497,7 +510,8 @@ def refresh_rollout_metadata(meta: Dict[str, Any]) -> bool:
     session_id = meta.get("session_id")
     if not isinstance(session_id, str):
         return False
-    runtime = probe_rollout_runtime(session_id, round_start=meta.get("_rollout_round_start"))
+    runtime = probe_rollout_runtime(session_id, round_start=meta.get("_rollout_round_start"),
+                                    account_id=meta.get("account_id"))
     if not runtime:
         return False
     updates = {}
@@ -562,13 +576,17 @@ def terminate_process_group(proc: Optional[subprocess.Popen], pid: Optional[int]
     return sent
 
 
-def launch_codex(args, *, cwd=None, input_path=None, stderr=subprocess.DEVNULL, keep_job_open=False):
-    return launch_cli([resolve_codex_bin(), *args], build_env(), cwd=cwd, input_path=input_path,
+def launch_codex(args, *, cwd=None, input_path=None, stderr=subprocess.DEVNULL, keep_job_open=False,
+                 env=None, account_id=None):
+    binary = resolve_codex_bin()
+    if env is None:
+        env = account_onboarding.account_env(account_id or "codex", state_root=STATE_ROOT)
+    return launch_cli([binary, *args], env, cwd=cwd, input_path=input_path,
                       stderr=stderr, keep_job_open=keep_job_open)
 
 
-def launch_claude(args, prompt, stdin_path, *, cwd, stderr):
-    binary, env = claude_runner.command_and_env()
+def launch_claude(args, prompt, stdin_path, *, cwd, stderr, account_id=None):
+    binary, env = claude_runner.command_and_env("claude_code", account_id, STATE_ROOT)
     prompt_args, input_path = claude_runner.prompt_input(prompt, stdin_path)
     try:
         return launch_cli([binary, *args, *prompt_args], env, cwd=cwd, input_path=input_path,
@@ -579,6 +597,18 @@ def launch_claude(args, prompt, stdin_path, *, cwd, stderr):
     # A large inherited environment can reduce the space available to the command line.
     _, input_path = claude_runner.prompt_input(prompt, stdin_path, force_stdin=True)
     return launch_cli([binary, *args], env, cwd=cwd, input_path=input_path, stderr=stderr, close_stdin=True)
+
+
+def launch_agy(args, prompt, stdin_path, *, cwd, stderr, account_id=None):
+    binary, env = claude_runner.command_and_env("agy_claude", account_id, STATE_ROOT)
+    for force_file in (False, True):
+        prompt_args = claude_runner.agy_prompt_args(prompt, stdin_path, force_file=force_file)
+        try:
+            return launch_cli([binary, *args, *prompt_args], env, cwd=cwd, input_path=None,
+                              stderr=stderr, close_stdin=True)
+        except OSError as exc:
+            if exc.errno != errno.E2BIG or force_file:
+                raise
 
 
 def launch_cli(command, env, *, cwd, input_path, stderr, keep_job_open=False, close_stdin=False):
@@ -636,9 +666,11 @@ class PipeReader:
         self.thread.join(timeout=0.25)
 
 
-def query_codex_quota(timeout: float = quota_sources.QUOTA_TIMEOUT) -> Optional[Dict[str, Any]]:
+def query_codex_quota(
+    timeout: float = quota_sources.QUOTA_TIMEOUT, *, env: Optional[Dict[str, str]] = None,
+) -> Optional[Dict[str, Any]]:
     deadline = time.monotonic() + timeout
-    proc = launch_codex(["app-server", "--listen", "stdio://"], keep_job_open=True)
+    proc = launch_codex(["app-server", "--listen", "stdio://"], keep_job_open=True, env=env)
     assert proc.stdin is not None and proc.stdout is not None
     reader = PipeReader(proc.stdout)
     pending = b""
@@ -698,8 +730,46 @@ def query_codex_quota(timeout: float = quota_sources.QUOTA_TIMEOUT) -> Optional[
             proc.stdout.close()
 
 
+def default_codex_account() -> str:
+    return account_onboarding.load_profiles(STATE_ROOT)["defaults"]["codex"]
+
+
 def load_cached_quota() -> Optional[Dict[str, Any]]:
-    return quota_sources.merge_quotas(read_json_safe(quota_cache_path()))
+    return quota_sources.merge_quotas(read_json_safe(quota_cache_path()), default_codex=default_codex_account())
+
+
+def quota_profiles() -> List[Dict[str, Any]]:
+    """List secondary profiles to poll, skipping those known to be signed out."""
+    accounts = account_onboarding.load_accounts(STATE_ROOT / "accounts.json") or {}
+    items = {item["id"]: item for item in accounts.get("items", ())}
+    profiles = []
+    for profile in account_onboarding.load_profiles(STATE_ROOT)["profiles"]:
+        item = items.get(profile["id"], {})
+        # Credentials can appear before the next account probe, just after a browser sign-in.
+        if item.get("logged_in") is not False or account_onboarding.has_credentials(profile["id"], STATE_ROOT):
+            profiles.append({**profile, "account_label": item.get("account_label")})
+    return profiles
+
+
+def merge_cached_quota(fresh=(), *, remove_ids=()) -> Optional[Dict[str, Any]]:
+    """Update quota.json, dropping readings for profiles that are no longer configured."""
+    path = quota_cache_path()
+    # Another MCP instance may already have cached data for other providers.
+    with telemetry.transaction(STATE_ROOT):
+        registry = account_onboarding.load_profiles(STATE_ROOT)
+        known = {quota_id for account_id in account_onboarding.account_ids(registry)
+                 for quota_id in quota_sources.quota_ids(account_id)}
+        cached = read_json_safe(path)
+        entries = [*((cached or {}).get("providers") or ()), *fresh]
+        removed = {entry["id"] for entry in entries
+                   if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] not in known}
+        merged = quota_sources.merge_quotas(cached, fresh, remove_ids=removed.union(remove_ids),
+                                            default_codex=registry["defaults"]["codex"])
+        if merged is None and cached and remove_ids:
+            telemetry.write_meta(path, {"providers": []})
+        elif merged and merged != cached:
+            telemetry.write_meta(path, merged)
+    return merged
 
 
 def refresh_all_quotas(
@@ -720,18 +790,15 @@ def refresh_all_quotas(
         try:
             if QUOTA_STOPPING.is_set():
                 return
-            fresh = quota_sources.collect_quotas(query_codex_quota, timeout, report_error, local_only=local_only)
+            fresh = quota_sources.collect_quotas(
+                query_codex_quota, timeout, report_error, local_only=local_only, profiles=quota_profiles(),
+                env_for=lambda account_id: account_onboarding.account_env(account_id, state_root=STATE_ROOT),
+            )
             if QUOTA_STOPPING.is_set():
                 return
-            path = quota_cache_path()
-            if not fresh and not path.is_file():
+            if not fresh and not quota_cache_path().is_file():
                 return
-            # Another MCP instance may already have cached data for other providers.
-            with telemetry.transaction(STATE_ROOT):
-                cached = read_json_safe(path)
-                merged = quota_sources.merge_quotas(cached, fresh)
-                if merged and merged != cached:
-                    telemetry.write_meta(path, merged)
+            merged = merge_cached_quota(fresh)
             if fresh:
                 result = merged
                 if bridge := COMPOSER_BRIDGE:
@@ -1089,10 +1156,12 @@ def execute_local_round(
     stderr_path = task_dir / f"stderr-r{round_num}.log"
     report_path = task_dir / f"report-r{round_num}.json"
     stdin_path = task_dir / f"input-r{round_num}.txt"
-    is_claude = meta["runner"] == "claude_code"
-    claude_events = claude_runner.ClaudeEvents() if is_claude else None
+    # Codex writes its own report. The other CLIs return theirs in a print-mode stream.
+    adapter = claude_runner.STREAM_ADAPTERS.get(meta["runner"])
+    stream_events = adapter() if adapter else None
+    account_id = meta.get("account_id")
     base_commit = meta.get("worktree", {}).get("base_commit")
-    if is_claude and not base_commit:
+    if stream_events and not base_commit:
         _, base_commit, _ = run_git(["rev-parse", "--verify", "HEAD"], effective_workdir)
     meta.setdefault("rounds", [])
     meta.setdefault("feedback", {})
@@ -1137,13 +1206,14 @@ def execute_local_round(
 
     try:
         with stderr_path.open("wb") as stderr_f:
-            if is_claude:
+            if stream_events:
                 prompt = prompt_override if prompt_override is not None else prompt_file.read_text(encoding="utf-8")
-                proc = launch_claude(cmd, prompt, stdin_path, cwd=effective_workdir, stderr=stderr_f)
+                launch = launch_agy if meta["runner"] == "agy_claude" else launch_claude
+                proc = launch(cmd, prompt, stdin_path, cwd=effective_workdir, stderr=stderr_f, account_id=account_id)
             else:
                 if prompt_override is not None:
                     stdin_path.write_text(prompt_override, encoding="utf-8")
-                proc = launch_codex(cmd, cwd=effective_workdir, stderr=stderr_f,
+                proc = launch_codex(cmd, cwd=effective_workdir, stderr=stderr_f, account_id=account_id,
                                     input_path=prompt_file if prompt_override is None else stdin_path)
 
             entry = {
@@ -1168,7 +1238,7 @@ def execute_local_round(
                 for raw_line in iter_cli_stdout(proc.stdout):
                     if raw_line is None:
                         now = time.monotonic()
-                        if not is_claude and meta.get("session_id") and now - last_rollout_probe >= 2.0:
+                        if not stream_events and meta.get("session_id") and now - last_rollout_probe >= 2.0:
                             last_rollout_probe = now
                             if refresh_rollout_metadata(meta):
                                 meta["updated_at"] = utc_now_iso()
@@ -1189,11 +1259,10 @@ def execute_local_round(
                     if not isinstance(ev, dict):
                         continue
 
-                    ev_type = ev.get("type")
-                    if is_claude:
-                        changed = claude_events.update(ev, meta, event_count)
-                        summaries = list(claude_runner.activities(ev, str(effective_workdir)))
-                        if ev_type == "result" and (message := claude_runner.result_error(ev)):
+                    if stream_events:
+                        changed = stream_events.update(ev, meta, event_count)
+                        summaries = stream_events.activities(ev, str(effective_workdir))
+                        if message := stream_events.error(ev):
                             fatal_errors.append(message)
                             summaries.append(("error", f"⚠ {clean_error_summary(message, 140)}"))
                     else:
@@ -1206,13 +1275,13 @@ def execute_local_round(
                     meta["updated_at"] = utc_now_iso()
                     published = []
                     for kind, activity in summaries:
-                        activity = compact_text(activity, 160) if is_claude else activity
+                        activity = compact_text(activity, 160) if stream_events else activity
                         meta["last_event"] = meta["current_activity"] = activity
                         activities = meta["recent_activities"]
                         entry = {"ts": meta["updated_at"], "kind": kind, "text": activity}
                         if kind == "message":
-                            if is_claude:
-                                report = claude_runner.parse_report(claude_events.last_text)
+                            if stream_events:
+                                report = claude_runner.parse_report(stream_events.last_text)
                                 report_summary = compact_text(report["summary"], 160) if report else None
                             else:
                                 report_summary = _extract_report_summary(ev["item"].get("text"))
@@ -1242,8 +1311,8 @@ def execute_local_round(
             if ACTIVE_BY_TASK_ID.get(task_key, {}).get("req_id") == req_id:
                 ACTIVE_BY_TASK_ID.pop(task_key, None)
 
-    if is_claude and exit_code == 0 and claude_events.result is None:
-        fatal_errors.append("Claude Code exited without a result event")
+    if stream_events and exit_code == 0 and stream_events.result is None:
+        fatal_errors.append(f"{stream_events.name} exited without a result event")
 
     duration = round(time.monotonic() - started_mono, 2)
     if cancel_flag.is_set() or (WINDOWS and exit_code == CANCEL_EXIT_CODE):
@@ -1253,9 +1322,9 @@ def execute_local_round(
     else:
         final_status = "failed"
 
-    if is_claude and final_status == "completed":
-        result_text = nonempty_string(claude_events.result.get("result")) or claude_events.last_text
-        report = claude_runner.parse_report(result_text) or claude_runner.parse_report(claude_events.last_text) or {
+    if stream_events and final_status == "completed":
+        result_text = stream_events.result_text()
+        report = claude_runner.parse_report(result_text) or claude_runner.parse_report(stream_events.last_text) or {
             "status": "completed", "summary": result_text[:2000],
             "files_changed": git_changed_files(effective_workdir, base_commit), "commands_run": [],
             "tests_summary": "", "open_issues": [],
@@ -1281,6 +1350,7 @@ def execute_local_round(
     meta.pop("windows_job", None)
     kind = "dispatch" if prompt_file.name == "spec.md" else "resume"
     round_entry = telemetry.round_record(round_num, kind, prompt_file, meta)
+    round_entry.update({key: meta.get(key) for key in ACCOUNT_FIELDS})
     meta.pop("_rollout_usage_baseline", None)
     meta.pop("_turn_usage_reported", None)
     history = {item["round"]: item for item in meta["rounds"]}
@@ -1333,27 +1403,49 @@ def execute_local_round(
         result_payload["errors"] = fatal_errors[-5:]
     if stderr_tail:
         result_payload["stderr_tail"] = stderr_tail
-    refresh_all_quotas(local_only=True)
+    refresh_all_quotas(local_only=meta["runner"] != "agy_claude")
     return result_payload
 
 
-def resolve_local_route(args, inherited=None):
-    route = claude_runner.runner_hint(args, inherited)
-    if route is None:
-        quota = load_cached_quota()
-        accounts = account_onboarding.get_local_accounts_snapshot(quota, STATE_ROOT)
-        route = claude_runner.resolve_dispatch_runner(args, quota, accounts)
-    runner, reason = route
-    return {"runner": runner, "provider": claude_runner.RUNNERS[runner], "routing_reason": reason}
+def resolve_local_route(args, inherited=None, inherited_account=None):
+    hint = claude_runner.route_hint(args, inherited)
+    account = args.get("account")
+    previous = {"inherited": inherited, "inherited_account": inherited_account}
+    if hint and not account:
+        base = claude_runner.RUNNER_ACCOUNTS[hint[0]]
+        profiles = account_onboarding.load_profiles(STATE_ROOT)["profiles"]
+        if inherited_account in (None, base) and not any(item["base_provider"] == base for item in profiles):
+            # Only the primary account can run this task, so skip the sign-in checks. The cache supplies its label.
+            cached = account_onboarding.load_accounts(STATE_ROOT / "accounts.json")
+            return claude_runner.resolve_dispatch_route(args, None, cached, **previous)
+
+    quota = load_cached_quota()
+    accounts = account_onboarding.get_local_accounts_snapshot(
+        quota, STATE_ROOT, include_antigravity=bool(account) or bool(hint and hint[0] == "agy_claude"))
+    try:
+        return claude_runner.resolve_dispatch_route(args, quota, accounts, allow_agy_fallback=False, **previous)
+    except claude_runner.LocalQuotaUnavailable:
+        if not load_settings()["allow_agy_claude_fallback"]:
+            raise
+        accounts = account_onboarding.get_local_accounts_snapshot(quota, STATE_ROOT, include_antigravity=True)
+        if not claude_runner.account_pool("agy_claude", quota, accounts):
+            raise
+    # Confirm the cached limits before spending Antigravity quota.
+    quota = refresh_all_quotas(wait=True)
+    return claude_runner.resolve_dispatch_route(args, quota, accounts, **previous)
 
 
 def round_command(meta, args, workdir, report_path, *, session_id=None, previous_settings=None, frontend_default=False):
     mode = set_round_permission_mode(meta, args)
-    if meta["runner"] == "claude_code":
+    if meta["runner"] != "codex":
         for key in SERVICE_TIER_FIELDS:
             meta.pop(key, None)
-        cmd = claude_runner.command_args(meta, args, mode, session_id=session_id,
-                                         previous_settings=previous_settings, frontend_default=frontend_default)
+    if meta["runner"] == "claude_code":
+        cmd = claude_runner.command_args(meta, args, mode, session_id=session_id, previous_settings=previous_settings,
+                                         frontend_default=frontend_default, state_root=STATE_ROOT)
+    elif meta["runner"] == "agy_claude":
+        cmd = claude_runner.agy_command_args(meta, args, mode, session_id=session_id,
+                                             previous_settings=previous_settings)
     else:
         cmd = ["exec", "resume", "--all", "--skip-git-repo-check"] if session_id else [
             "exec", "--skip-git-repo-check", "-C", str(workdir),
@@ -1400,9 +1492,10 @@ def handle_cygnus_dispatch(
 
     route_args = {**args, "spec": spec_content}
     route = resolve_local_route(route_args)
-    frontend_default = not claude_runner.runner_hint(args) and claude_runner.frontend_task(route_args)
-    if route["runner"] == "claude_code":
-        claude_runner.effort_override(args)
+    frontend_default = (not claude_runner.runner_hint(args) and not args.get("account")
+                        and claude_runner.frontend_task(route_args))
+    if route["runner"] != "codex":
+        claude_runner.effort_override(args, claude_runner.STREAM_ADAPTERS[route["runner"]].name)
 
     custom_id = args.get("task_id")
     task_id = sanitize_task_id(custom_id)
@@ -1568,23 +1661,30 @@ def resume_local_round(
         raise ValueError("Either 'feedback' (non-empty string) or 'feedback_file' is required")
 
     route_args = {**args, "feedback": feedback_content}
-    route = resolve_local_route(route_args, inherited)
-    is_claude = route["runner"] == "claude_code"
+    # Tasks saved before profiles existed ran on the primary account.
+    previous_account = (nonempty_string(loaded.get("account_id")) or claude_runner.RUNNER_ACCOUNTS[inherited]
+                        if loaded else None)
+    route = resolve_local_route(route_args, inherited, previous_account)
     switched = inherited is not None and inherited != route["runner"]
-    if not switched:
+    account_switched = loaded is not None and previous_account != route["account_id"]
+    if switched or account_switched:
+        # The recorded session is stored in the previous CLI's or account's home directory.
+        if session_id == loaded.get("session_id"):
+            session_id = None
+    else:
         session_id = session_id or meta.get("session_id")
         if not session_id:
             raise ValueError(f"No local CLI session_id recorded for task '{task_id}'; cannot resume.")
     session_id = str(session_id) if session_id else None
 
     previous_settings = {}
-    if session_id and not is_claude:
+    if session_id and route["runner"] == "codex":
         # Only rollout entries appended by this invocation confirm the new round's settings.
-        meta["_rollout_round_start"] = rollout_start_position(session_id)
-        prior_runtime = (probe_rollout_runtime(session_id) or {}) if meta["_rollout_round_start"] else {}
+        meta["_rollout_round_start"] = rollout_start_position(session_id, route["account_id"])
+        prior_runtime = (probe_rollout_runtime(session_id, account_id=route["account_id"]) or {}) if meta["_rollout_round_start"] else {}
         meta["_rollout_usage_baseline"] = prior_runtime.get("usage")
         previous_settings.update({field: prior_runtime.get(field) for field in MODEL_FIELDS})
-    if previous and not switched and session_id == meta.get("session_id"):
+    if previous and not switched and session_id in (meta.get("session_id"), None):
         # The saved round takes precedence over a rollout that may end before that round.
         for field in MODEL_FIELDS:
             previous_settings[field] = (
@@ -1599,12 +1699,12 @@ def resume_local_round(
     meta.update(route, session_id=session_id)
     cmd = round_command(meta, args, effective_workdir, task_dir / f"report-r{round_num}.json",
                         session_id=session_id, previous_settings=previous_settings,
-                        frontend_default=not claude_runner.runner_hint(args, inherited)
+                        frontend_default=not claude_runner.runner_hint(args, inherited) and not args.get("account")
                         and claude_runner.frontend_task(route_args))
 
     prompt_override = None
-    if switched and not session_id:
-        # A session ID only works with the CLI that created it. Carry forward the task context.
+    if (switched or account_switched) and not session_id:
+        # A session ID only works with the CLI account that created it. Carry forward the task context.
         original = primary_prompt(task_dir)
         prior_spec = original.read_text(encoding="utf-8") if original.is_file() else ""
         report = read_json_safe(task_dir / f"report-r{round_num - 1}.json") or {}
@@ -1770,15 +1870,17 @@ def build_task_summary(
     runner = claude_runner.recorded_runner(meta)
     total_fields = {field: meta.get(field, totals.get(field)) for field in telemetry.TOTAL_FIELDS}
     round_usage = telemetry.round_usage(meta) if alive else None
-    if runner == "claude_code" and alive:
+    if runner in claude_runner.STREAM_ADAPTERS and alive:
         total_fields["total_usage"] = telemetry.sum_usage([
             {"usage": telemetry.sum_usage(meta.get("rounds") or [])}, {"usage": round_usage},
         ])
+    source_kind, source_badge = TASK_SOURCES[runner]
     return {
         **{field: meta.get(field) for field in fields},
         "runner": runner, "provider": claude_runner.RUNNERS[runner], "routing_reason": meta.get("routing_reason"),
-        "source_kind": "claude_code" if runner == "claude_code" else "codex_cli",
-        "source_badge": "Claude Code" if runner == "claude_code" else "Codex",
+        "account_id": nonempty_string(meta.get("account_id")) or claude_runner.RUNNER_ACCOUNTS[runner],
+        "account_label": meta.get("account_label"),
+        "source_kind": source_kind, "source_badge": source_badge,
         "last_round_finished_at": last_round_finished_at(meta, record),
         "task_id": meta.get("task_id", task_dir.name),
         "task_title": (nonempty_string(meta.get("title")) or telemetry.prompt_title(prompt)
@@ -1956,10 +2058,11 @@ def build_task_detail(task_dir, meta, alive, summary, record):
 
         r = history.get(number) or telemetry.historical_round(task_dir, meta, number, latest)
         row = {key: r.get(key) for key in (
-            "status", "model", "reasoning_effort", "duration_seconds", "started_at", "finished_at")}
+            "status", "model", "reasoning_effort", "duration_seconds", "started_at", "finished_at", *ACCOUNT_FIELDS)}
         row.update(round=number, kind=kind, prompt_file=path.name,
                    usage=telemetry.normalize_usage(r.get("usage")))
         if number == latest:
+            row.update({key: summary[key] for key in ACCOUNT_FIELDS})
             row.update(status=summary["status"], model=config["effective_model"] or row["model"],
                        reasoning_effort=config["effective_reasoning_effort"] or row["reasoning_effort"])
             if alive:
@@ -1977,6 +2080,9 @@ def build_task_detail(task_dir, meta, alive, summary, record):
         workdir = meta.get("effective_workdir")
         if runner == "claude_code":
             items, round_events = claude_runner.append_round_stream(messages, events_path, number, workdir, row["usage"])
+        elif runner == "agy_claude":
+            items, round_events = claude_runner.append_agy_round_stream(
+                messages, events_path, number, workdir, row["usage"])
         else:
             items, round_events = append_round_stream(messages, events_path, number, workdir)
         total_items += items
@@ -2393,17 +2499,66 @@ def get_accounts_snapshot(quota, *, refresh=False):
 
 def handle_cygnus_accounts(args: Dict[str, Any]) -> Dict[str, Any]:
     action = args.get("action", "status")
-    provider = args.get("provider")
-    if action not in ("status", "refresh", "login"):
-        raise ValueError("action must be status, refresh, or login")
-    if (action == "login" or "provider" in args) and provider not in account_onboarding.ACCOUNT_IDS:
-        raise ValueError("provider must be claude_code, codex, or antigravity")
+    provider, account = args.get("provider"), args.get("account")
+    if action not in ACCOUNT_ACTIONS:
+        raise ValueError(f"action must be one of: {', '.join(ACCOUNT_ACTIONS)}")
+    for key in ("account", "label"):
+        if args.get(key) is not None and not isinstance(args[key], str):
+            raise ValueError(f"{key} must be a string")
 
-    refresh = action == "refresh"
-    quota = refresh_all_quotas(wait=True, fallback_on_error=True) if refresh else load_cached_quota()
-    accounts = get_accounts_snapshot(quota, refresh=refresh)
-    login = account_onboarding.launch_login(provider) if action == "login" else {}
-    return {**login, "accounts": accounts, "quota": quota}
+    if action == "add":
+        target = account_onboarding.add_profile(provider, account, args.get("label"), STATE_ROOT)
+        quota = load_cached_quota()
+        accounts = get_accounts_snapshot(quota, refresh=True)
+        return {"account_id": target, "added": next(item for item in accounts["items"] if item["id"] == target),
+                "message": f"Added profile {target}. Sign in to activate it.", "accounts": accounts, "quota": quota}
+
+    target = None
+    if action not in ("status", "refresh") or "provider" in args:
+        target = account_onboarding.resolve_account_id(provider, account, STATE_ROOT)
+    if action in ("status", "refresh"):
+        before = account_onboarding.load_accounts(STATE_ROOT / "accounts.json") or {}
+        refresh = action == "refresh"
+        quota = refresh_all_quotas(wait=True, fallback_on_error=True) if refresh else load_cached_quota()
+        accounts = get_accounts_snapshot(quota, refresh=refresh)
+        signed_out = {item["id"] for item in before.get("items", ()) if not item["logged_in"] and not item["is_primary"]}
+        if refresh and any(item["id"] in signed_out and item["logged_in"] for item in accounts["items"]):
+            # The poll above skipped profiles that only the account probe could tell had signed in.
+            refresh_all_quotas()
+        return {"accounts": accounts, "quota": quota}
+
+    if action == "login":
+        login = account_onboarding.launch_login(target, state_root=STATE_ROOT,
+                                                auth_mode=args.get("auth_mode") or "browser")
+        quota = load_cached_quota()
+        return {**login, "accounts": get_accounts_snapshot(quota), "quota": quota}
+
+    if action == "set_default":
+        account_onboarding.set_default_profile(target, STATE_ROOT)
+        merge_cached_quota()
+        quota = load_cached_quota()
+        result = {"account_id": target, "message": f"{target} is now the default account."}
+        accounts = get_accounts_snapshot(quota)
+    elif action == "remove":
+        running = [path.name for path, meta, alive in list_task_metadata() if alive and meta.get("account_id") == target]
+        if running:
+            raise ValueError(f"Account {target} is running {', '.join(running)}. Wait for it or cancel it first.")
+        account_onboarding.remove_profile(target, STATE_ROOT)
+        merge_cached_quota(remove_ids=quota_sources.quota_ids(target))
+        quota = load_cached_quota()
+        result = {"account_id": target, "removed": True, "message": f"Removed profile {target}."}
+        accounts = get_accounts_snapshot(quota, refresh=True)
+    else:
+        signed_out = account_onboarding.logout(target, state_root=STATE_ROOT)
+        if signed_out:
+            merge_cached_quota(remove_ids=quota_sources.quota_ids(target))
+        quota = load_cached_quota()
+        result = {"account_id": target, "logged_out": signed_out,
+                  "message": f"Signed out of {target}." if signed_out else f"Could not sign out of {target}."}
+        accounts = get_accounts_snapshot(quota, refresh=True)
+    if bridge := COMPOSER_BRIDGE:
+        bridge.broadcast_state()
+    return {**result, "accounts": accounts, "quota": quota}
 
 
 def handle_cygnus_monitor(args: Dict[str, Any], meta: Any = None) -> Tuple[Dict[str, Any], str]:
@@ -2435,7 +2590,8 @@ def handle_cygnus_monitor(args: Dict[str, Any], meta: Any = None) -> Tuple[Dict[
     }
     # Synthetic coordinators are still ordinary Antigravity sessions in Analytics.
     native = [item for item in discovered if item[0].get("swarm_kind") != "cygnus"]
-    external = external_sessions.discover_sessions(native, feedback, managed_claude_sessions=managed_claude_sessions)
+    external = external_sessions.discover_sessions(native, feedback, managed_claude_sessions=managed_claude_sessions,
+                                                   state_root=STATE_ROOT)
     built = {}
 
     def sort_key(task_id):
@@ -2643,10 +2799,17 @@ FAST_MODE_INPUT = {
 
 PROVIDER_INPUT = {
     "type": "string",
-    "enum": ["auto", "claude_code", "codex"],
+    "enum": ["auto", "claude_code", "codex", "agy_claude"],
     "default": "auto",
-    "description": "Local CLI subscription runner to execute the task ('auto' picks between connected local Claude Code "
-                   "and Codex subscriptions by model prefix, task domain, and remaining 5h/7d quota headroom).",
+    "description": "CLI runner to execute the task. 'auto' picks between connected local Claude Code and Codex accounts "
+                   "by model prefix, task domain, and remaining 5h/7d quota headroom, then falls back to 'agy_claude' "
+                   "(Claude on the Antigravity CLI, which uses AGY 3P quota) when none has quota left.",
+}
+
+ACCOUNT_INPUT = {
+    "type": "string",
+    "description": "Optional account to run on: an account ID such as 'codex:team2', a profile name such as 'team2', "
+                   "or 'default' with a provider. Omit to use the account with the most quota headroom.",
 }
 
 PERMISSION_MODE_INPUT = {
@@ -2664,8 +2827,9 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         "name": "cygnus_dispatch",
         "description": (
             "Dispatch a detailed implementation specification to a local Claude Code or Codex CLI subscription. "
-            "Runs non-interactively with the configured Cygnus permission policy (full access by default) "
-            "and uses zero Antigravity AGY 3P generation quota. "
+            "Runs non-interactively with the configured Cygnus permission policy (full access by default). "
+            "Local subscriptions use zero Antigravity AGY 3P generation quota. Claude on the Antigravity CLI runs "
+            "only when requested or when no local account has quota left. "
             "Configured as an async background tool: after calling it, do NOT poll cygnus_status; "
             "either work on something else or stop your turn and wait for automatic wakeup."
         ),
@@ -2709,6 +2873,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                     "description": "Optional reasoning effort override (e.g. 'medium', 'high', 'xhigh').",
                 },
                 "provider": PROVIDER_INPUT,
+                "account": ACCOUNT_INPUT,
                 "fast_mode": FAST_MODE_INPUT,
                 "permission_mode": PERMISSION_MODE_INPUT,
                 "extra_writable_dirs": {
@@ -2723,10 +2888,10 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "cygnus_resume",
         "description": (
-            "Resume a task with concrete review feedback on its local Claude Code or Codex CLI subscription "
-            "with zero Antigravity AGY 3P generation quota. A saved task inherits its runner, session, model, "
-            "and reasoning effort. An explicit provider switch uses a session ID for that CLI if supplied "
-            "or starts a new session in the task's worktree with context from the prior round. Runs asynchronously as a "
+            "Resume a task with concrete review feedback on the CLI account that ran it. "
+            "A saved task inherits its runner, account, session, model, and reasoning effort. If that account has no "
+            "quota left, the round moves to another account for the same runner. A provider or account switch "
+            "uses a session ID for that CLI if supplied or starts a new session in the task's worktree with context from the prior round. Runs asynchronously as a "
             "background tool; do NOT poll after calling."
         ),
         "inputSchema": {
@@ -2764,6 +2929,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                                    "previous round's recorded effort when available, or use the CLI default otherwise.",
                 },
                 "provider": PROVIDER_INPUT,
+                "account": ACCOUNT_INPUT,
                 "fast_mode": FAST_MODE_INPUT,
                 "permission_mode": PERMISSION_MODE_INPUT,
             },
@@ -2856,13 +3022,21 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     },
     {
         "name": "cygnus_accounts",
-        "description": "Check local CLI subscription sign-in status, refresh account and quota data, or launch browser sign-in.",
+        "description": (
+            "Check CLI account sign-in status, refresh account and quota data, launch browser or device sign-in, "
+            "sign out, and add, remove, or choose the default among isolated account profiles."
+        ),
         "_meta": {"ui": {"visibility": ["model", "app"]}},
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["status", "refresh", "login"], "default": "status"},
+                "action": {"type": "string", "enum": list(ACCOUNT_ACTIONS), "default": "status"},
                 "provider": {"type": "string", "enum": list(account_onboarding.ACCOUNT_IDS)},
+                "account": {"type": "string",
+                            "description": "Profile name such as 'team2', 'default', or an account ID such as 'codex:team2'."},
+                "label": {"type": "string", "description": "Optional display name for a new profile."},
+                "auth_mode": {"type": "string", "enum": list(account_onboarding.AUTH_MODES), "default": "browser",
+                              "description": "Use device_auth to sign in on an SSH or headless host."},
             },
         },
     },

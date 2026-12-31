@@ -314,7 +314,10 @@ def exchange(process, output, logo=None):
         summary = response.get("accounts")
         items = summary.get("items") if isinstance(summary, dict) else None
         if (not isinstance(items, list) or not all(isinstance(item, dict) for item in items)
-                or [item.get("id") for item in items] != ["claude_code", "codex", "antigravity"]):
+                or [item.get("id") for item in items if item.get("is_primary", True)] != [
+                    "claude_code", "codex", "antigravity"]
+                or {item.get("base_provider") or item.get("id") for item in items} != {
+                    "claude_code", "codex", "antigravity"}):
             raise ValueError("Expected all three account providers in the snapshot")
 
 

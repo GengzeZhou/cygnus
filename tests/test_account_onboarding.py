@@ -50,6 +50,7 @@ class AccountOnboardingTests(unittest.TestCase):
                 "orgName": "Team", "subscriptionType": "team", "planTier": "pro", "loginExpiresAt": expires,
             }))),
             ("login", "status"): (5.0, completed(stderr="Logged in using ChatGPT")),
+            ("login", "--status"): (4.0, completed("flag provided but not defined: -status", returncode=2)),
             ("models",): (6.0, completed('{"models": ["gemini-pro"]}')),
         }
 
@@ -63,7 +64,8 @@ class AccountOnboardingTests(unittest.TestCase):
             if args == ["--version"]:
                 self.assertEqual(options["timeout"], 4.0)
                 return completed("1.2.3\n")
-            arrived.wait()
+            if args != ["models"]:  # The Antigravity fallback follows its sign-in check.
+                arrived.wait()
             timeout, result = responses[tuple(args)]
             self.assertEqual(options["timeout"], timeout)
             return result
@@ -76,8 +78,8 @@ class AccountOnboardingTests(unittest.TestCase):
         ]}
         with mock.patch.object(accounts.subprocess, "run", side_effect=run) as probe:
             snapshot = self.refresh(quota)
-        self.assertEqual(probe.call_count, 6)
-        self.assertEqual(set(snapshot), {"updated_at", "connected_count", "total_count", "needs_onboarding", "items"})
+        self.assertEqual(probe.call_count, 7)
+        self.assertEqual(set(snapshot), {"updated_at", "connected_count", "total_count", "needs_onboarding", "defaults", "items"})
         self.assertEqual((snapshot["connected_count"], snapshot["total_count"], snapshot["needs_onboarding"]),
                          (3, 3, False))
         claude, codex, agy = snapshot["items"]
@@ -87,7 +89,11 @@ class AccountOnboardingTests(unittest.TestCase):
                 "id", "provider", "label", "subtitle", "installed", "binary_path", "version", "logged_in", "status",
                 "auth_method", "account_label", "org_name", "plan_type", "expires_at", "supports_browser_login",
                 "install_command", "login_command", "alt_commands", "docs_url",
+                "base_provider", "profile", "display_name", "is_primary", "is_default", "removable",
             })
+            self.assertEqual([item[key] for key in ("base_provider", "profile", "display_name", "is_primary",
+                                                    "is_default", "removable")],
+                             [item["id"], "default", None, True, True, False])
             self.assertTrue(item["installed"] and item["logged_in"] and item["supports_browser_login"])
             self.assertEqual(item["status"], "connected")
             self.assertEqual(item["version"], "1.2.3")
@@ -105,6 +111,7 @@ class AccountOnboardingTests(unittest.TestCase):
                                for key in ("claude_code", "agy_claude")]}
         results = {
             ("auth", "status", "--json"): completed("bad JSON", returncode=2),
+            ("login", "--status"): completed("unknown command", returncode=2),
             ("models",): completed("Please sign in first"),
             ("login", "status"): completed("Logged in using an API key"),
             ("--version",): completed(),
@@ -113,7 +120,7 @@ class AccountOnboardingTests(unittest.TestCase):
             cached = accounts.probe_account(accounts.account_item("antigravity", self.binaries["antigravity"]),
                                             quota, self.env, False)
             self.assertTrue(cached["logged_in"])
-            self.assertEqual([call.args[1] for call in run.call_args_list], [("--version",)])
+            self.assertEqual([call.args[1] for call in run.call_args_list], [("login", "--status"), ("--version",)])
 
             claude, codex, agy = self.refresh(quota)["items"]
             self.assertEqual((claude["status"], claude["account_label"]), ("connected", "Anthropic API"))

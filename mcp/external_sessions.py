@@ -248,8 +248,14 @@ def session_summary(session_id, source, data, model, project, workspace, version
             "feedback": feedback.get(task_id, {})}
 
 
-def claude_sessions(root, now, feedback, managed_sessions):
-    for path in matching_paths(root, "*/*.jsonl"):
+def claude_roots(state_root=None):
+    """List the primary transcript directory and those of the secondary Claude Code profiles."""
+    state_root = state_root if state_root is not None else telemetry.default_state_root()
+    return [claude_projects_root(), *matching_paths(state_root, "profiles/claude_code/*/projects")]
+
+
+def claude_sessions(roots, now, feedback, managed_sessions):
+    for path in chain.from_iterable(matching_paths(root, "*/*.jsonl") for root in roots):
         if path.stem in managed_sessions or not safe_slug(path.stem):
             continue
         version = bridge.signature(path)[:3]
@@ -328,9 +334,9 @@ def antigravity_sessions(root, discovered, now, feedback):
         yield summary, {**data, "transcript_source": source}
 
 
-def discover_sessions(discovered, feedback, *, managed_claude_sessions=()):
+def discover_sessions(discovered, feedback, *, managed_claude_sessions=(), state_root=None):
     now = time.time()
-    sessions = chain(claude_sessions(claude_projects_root(), now, feedback, managed_claude_sessions),
+    sessions = chain(claude_sessions(claude_roots(state_root), now, feedback, managed_claude_sessions),
                      antigravity_sessions(bridge.brain_root(), discovered, now, feedback))
     catalog = {}
     for summary, data in sessions:

@@ -22,6 +22,11 @@ PROVIDERS = {
     "gemini": ("gemini", "Gemini", "Antigravity"),
     "agy_claude": ("claude", "AGY 3P", "Antigravity · Claude & GPT"),
 }
+PROFILE_SOURCES = {
+    "claude_code": "Claude Code", "codex": "Codex CLI",
+    "gemini": "Antigravity · Gemini", "agy_claude": "Antigravity · Claude & GPT",
+}
+PROFILE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 STALE_AFTER = 3600
 QUOTA_TIMEOUT = 10.0
 DURATIONS = {"5h": 300, "7d": 10080}
@@ -75,6 +80,31 @@ def make_provider(provider_id, windows, updated_at, *, plan_type=None):
         "id": provider_id, "provider": provider, "label": label, "source": source,
         "plan_type": plan_type, "updated_at": updated_at, "windows": windows,
     }
+
+
+def profile_provider(entry, account):
+    """Attribute a reading to a secondary profile."""
+    name = account.get("display_name") or account["profile"]
+    provider_id = entry["id"]
+    return {
+        **entry, "id": f"{provider_id}:{account['profile']}", "base_provider": account["base_provider"],
+        "account_id": account["id"], "label": f"{PROVIDERS[provider_id][1]} · {name}",
+        "source": f"{PROFILE_SOURCES[provider_id]} · {account.get('account_label') or name}",
+    }
+
+
+def quota_ids(account_id):
+    """List the quota entries that belong to an account."""
+    base, separator, profile = account_id.partition(":")
+    return [name + separator + profile for name in (("gemini", "agy_claude") if base == "antigravity" else (base,))]
+
+
+def provider_order(provider_id):
+    """Return a sort key for a primary or profile entry, or None for an unknown ID."""
+    base, separator, profile = provider_id.partition(":") if isinstance(provider_id, str) else ("", "", "")
+    if base not in PROVIDERS or (separator and not PROFILE_ID.fullmatch(profile)):
+        return None
+    return list(PROVIDERS).index(base), profile
 
 
 def format_quota_window_label(duration_mins: Optional[int], slot: str) -> str:
@@ -272,8 +302,8 @@ def usage_output(binary, args, env, timeout):
     return completed.stdout
 
 
-def query_claude_quota(timeout=QUOTA_TIMEOUT):
-    env = build_env()
+def query_claude_quota(timeout=QUOTA_TIMEOUT, env=None):
+    env = dict(env) if env is not None else build_env()
     binary = find_usage_cli("CLAUDE_BIN", ("claude",), (
         Path.home() / ".local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
     ), env)
@@ -289,8 +319,8 @@ def query_claude_quota(timeout=QUOTA_TIMEOUT):
     return [provider] if provider else []
 
 
-def query_agy_quota(timeout=QUOTA_TIMEOUT):
-    env = build_env()
+def query_agy_quota(timeout=QUOTA_TIMEOUT, env=None):
+    env = env if env is not None else build_env()
     home = Path.home()
     binary = find_usage_cli("AGY_BIN", ("agy", "antigravity") if WINDOWS else ("agy",), (
         "/opt/homebrew/bin/agy", "/usr/local/bin/agy", home / ".local/bin/agy",
@@ -304,18 +334,33 @@ def query_agy_quota(timeout=QUOTA_TIMEOUT):
     return parse_agy_usage(output)
 
 
-def collect_quotas(query_codex, timeout, log_error, *, local_only=False):
-    def codex():
-        quota = query_codex(timeout=timeout)
+def collect_quotas(query_codex, timeout, log_error, *, local_only=False, profiles=(), env_for=None):
+    """Query the primary accounts and any secondary profiles in parallel."""
+    def codex(**options):
+        quota = query_codex(timeout=timeout, **options)
         return [codex_provider(quota)] if quota else []
 
-    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="cygnus-quota") as executor:
+    def profile(account):
+        env = env_for(account["id"])
+        if account["base_provider"] == "codex":
+            entries = codex(env=env)
+        elif account["base_provider"] == "claude_code":
+            entries = query_claude_quota(timeout, env=env)
+        else:
+            entries = query_agy_quota(timeout, env=env)
+        return [profile_provider(entry, account) for entry in entries]
+
+    profiles = [account for account in profiles if not local_only or account["base_provider"] != "antigravity"]
+    names = {"claude_code": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
+    with ThreadPoolExecutor(max_workers=3 + len(profiles), thread_name_prefix="cygnus-quota") as executor:
         pending = {
             executor.submit(codex): "Codex",
             executor.submit(query_claude_quota, timeout): "Claude Code",
         }
         if not local_only:
             pending[executor.submit(query_agy_quota, timeout)] = "Antigravity"
+        for account in profiles:
+            pending[executor.submit(profile, account)] = f"{names[account['base_provider']]} ({account['id']})"
         fresh = []
         for future in as_completed(pending):
             try:
@@ -326,15 +371,18 @@ def collect_quotas(query_codex, timeout, log_error, *, local_only=False):
     return fresh
 
 
-def merge_quotas(cached, fresh=(), *, now=None):
-    """Upgrade Codex-only caches while retaining per-provider readings and timestamps."""
+def merge_quotas(cached, fresh=(), *, now=None, remove_ids=(), default_codex="codex"):
+    """Upgrade Codex-only caches while retaining per-account readings and timestamps.
+
+    The top-level fields describe the default Codex account.
+    """
     cached = cached or {}
     previous = cached.get("providers")
     if not isinstance(previous, list):
         previous = [codex_provider(cached)] if isinstance(cached.get("windows"), list) else []
     providers = {
         entry["id"]: dict(entry) for entry in [*previous, *fresh]
-        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] in PROVIDERS
+        if isinstance(entry, dict) and provider_order(entry.get("id")) is not None and entry["id"] not in remove_ids
         and any(isinstance(entry.get(key), list) and entry[key] for key in ("windows", "scoped_windows"))
     }
     if not providers:
@@ -347,13 +395,13 @@ def merge_quotas(cached, fresh=(), *, now=None):
         else:
             provider.pop("stale", None)
 
-    codex = providers.get("codex", {})
+    codex = providers.get(default_codex) or providers.get("codex", {})
     timestamps = [provider["updated_at"] for provider in providers.values() if provider.get("updated_at")]
     if cached.get("updated_at"):
         timestamps.append(cached["updated_at"])
     return {
         "updated_at": max(timestamps, key=lambda value: parse_reset_epoch(value) or 0, default=None),
-        "providers": [providers[key] for key in PROVIDERS if key in providers],
+        "providers": [providers[key] for key in sorted(providers, key=provider_order)],
         "limit_id": codex.get("limit_id", "codex"),
         "plan_type": codex.get("plan_type"),
         "windows": codex.get("windows", []),
